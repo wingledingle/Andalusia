@@ -299,6 +299,30 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         return super.onHoverEvent(e)
     }
 
+    /** Pointer currently drawing / using a tool, and whether it's a pen. The pen always wins over fingers and palms. */
+    private var drawId = -1
+    private var drawStylus = false
+    private fun isPen(e: MotionEvent, i: Int) = e.getToolType(i).let { it == MotionEvent.TOOL_TYPE_STYLUS || it == MotionEvent.TOOL_TYPE_ERASER }
+    private fun drawIndex(e: MotionEvent) = e.findPointerIndex(drawId).takeIf { it >= 0 } ?: 0
+    private val toolModes = setOf(Mode.Draw, Mode.ShapeDraw, Mode.Eyedrop, Mode.Lasso, Mode.Shape, Mode.Gradient, Mode.Fill, Mode.Wand, Mode.TransformMove, Mode.TransformCorner, Mode.TransformRotate, Mode.GuideDrag)
+
+    private fun beginPrimary(e: MotionEvent, i: Int) {
+        drawId = e.getPointerId(i); drawStylus = isPen(e, i)
+        maxPointers = 1; downTime = e.eventTime; downX = e.getX(i); downY = e.getY(i); lastX = downX; lastY = downY; travelled = 0f
+        lastMoveTime = System.currentTimeMillis()
+        if (drawStylus) vm.stylusSeen = true
+        if (!drawStylus && vm.stylusOnly && vm.stylusSeen) { mode = Mode.Pan; return }
+        val eraser = e.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER || (drawStylus && e.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0)
+        startPrimary(e, i, eraser, !drawStylus)
+    }
+
+    private fun abandonPrimary() {
+        handler.removeCallbacks(longPress); handler.removeCallbacks(holdCheck)
+        if (mode == Mode.Draw) vm.strokeCancel()
+        if (mode == Mode.ShapeDraw && !vm.shapePending) vm.cancelShape()
+        lassoPath.reset(); dragStart = null; dragEnd = null; loupe = null; predicted = null
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (vm.doc == null || vm.playing) return true
@@ -307,79 +331,79 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
             MotionEvent.ACTION_DOWN -> {
                 requestUnbufferedDispatch(e)
                 hover = null
-                maxPointers = 1; downTime = e.eventTime; downX = e.x; downY = e.y; lastX = e.x; lastY = e.y; travelled = 0f
-                lastMoveTime = System.currentTimeMillis()
-                val type = e.getToolType(0)
-                val stylus = type == MotionEvent.TOOL_TYPE_STYLUS || type == MotionEvent.TOOL_TYPE_ERASER
-                if (stylus) vm.stylusSeen = true
-                if (!stylus && vm.stylusOnly && vm.stylusSeen) { mode = Mode.Pan; return true }
-                startPrimary(e, type == MotionEvent.TOOL_TYPE_ERASER || (stylus && e.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0), !stylus)
+                beginPrimary(e, 0)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
+                val ai = e.actionIndex
+                val pen = isPen(e, ai)
+                // Palm or finger landing while the pen is working: ignore it completely.
+                if (drawStylus && !pen && mode in toolModes) return true
+                // Pen arriving while a palm/finger is down: drop the finger's action, the pen takes over.
+                if (pen && !drawStylus) { abandonPrimary(); beginPrimary(e, ai); return true }
                 maxPointers = max(maxPointers, e.pointerCount)
                 if (mode == Mode.TransformMove || mode == Mode.TransformCorner || mode == Mode.TransformRotate) { mode = Mode.Gesture; beginGesture(e); return true }
-                if (mode != Mode.Gesture) {
-                    if (mode == Mode.Draw) vm.strokeCancel()
-                    if (mode == Mode.ShapeDraw && !vm.shapePending) vm.cancelShape()
-                    handler.removeCallbacks(longPress); handler.removeCallbacks(holdCheck)
-                    lassoPath.reset(); dragStart = null; dragEnd = null; loupe = null
-                    mode = Mode.Gesture
-                }
+                if (mode != Mode.Gesture) { abandonPrimary(); mode = Mode.Gesture }
                 beginGesture(e)
             }
-            MotionEvent.ACTION_POINTER_UP -> { if (mode == Mode.Gesture) beginGesture(e, skip = e.actionIndex) }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (mode == Mode.Gesture) beginGesture(e, skip = e.actionIndex)
+                else if (e.getPointerId(e.actionIndex) == drawId && mode in toolModes) { finish(e, cancelled = false, i = e.actionIndex); drawId = -1 }
+            }
             MotionEvent.ACTION_MOVE -> {
-                travelled += hypot(e.x - lastX, e.y - lastY)
-                if (hypot(e.x - lastX, e.y - lastY) > 1.5f) lastMoveTime = System.currentTimeMillis()
+                val i = drawIndex(e)
+                val x = if (mode == Mode.Gesture) e.x else e.getX(i); val y = if (mode == Mode.Gesture) e.y else e.getY(i)
+                travelled += hypot(x - lastX, y - lastY)
+                if (hypot(x - lastX, y - lastY) > 1.5f) lastMoveTime = System.currentTimeMillis()
                 when (mode) {
                     Mode.Draw -> {
-                        for (h in 0 until e.historySize) vm.strokeMove(point(e, 0, h))
-                        vm.strokeMove(point(e, 0))
-                        predicted = predictor?.predict()?.let { pe -> floatArrayOf(e.x, e.y, pe.x, pe.y).also { pe.recycle() } }
+                        for (h in 0 until e.historySize) vm.strokeMove(point(e, i, h))
+                        vm.strokeMove(point(e, i))
+                        predicted = predictor?.predict()?.let { pe -> floatArrayOf(x, y, pe.getX(pe.findPointerIndex(drawId).coerceAtLeast(0)), pe.getY(pe.findPointerIndex(drawId).coerceAtLeast(0))).also { pe.recycle() } }
                     }
-                    Mode.ShapeDraw -> { val d = toDoc(e.x, e.y); vm.shapeMove(d.x, d.y) }
+                    Mode.ShapeDraw -> { val d = toDoc(x, y); vm.shapeMove(d.x, d.y) }
                     Mode.Gesture -> gesture(e)
-                    Mode.Pan -> { viewM.postTranslate(e.x - lastX, e.y - lastY); invalidate() }
-                    Mode.Eyedrop -> sample(e.x, e.y)
-                    Mode.Lasso -> { val d = toDoc(e.x, e.y); lassoPath.lineTo(d.x, d.y); invalidate() }
-                    Mode.Shape, Mode.Gradient -> { dragEnd = toDoc(e.x, e.y); invalidate() }
-                    Mode.TransformMove -> { val a = toDoc(lastX, lastY); val b = toDoc(e.x, e.y); vm.transformBy(Matrix().apply { setTranslate(b.x - a.x, b.y - a.y) }) }
-                    Mode.TransformCorner -> { val d = toDoc(e.x, e.y); vm.moveCorner(activeCorner, d.x, d.y) }
+                    Mode.Pan -> { viewM.postTranslate(x - lastX, y - lastY); invalidate() }
+                    Mode.Eyedrop -> sample(x, y)
+                    Mode.Lasso -> { val d = toDoc(x, y); lassoPath.lineTo(d.x, d.y); invalidate() }
+                    Mode.Shape, Mode.Gradient -> { dragEnd = toDoc(x, y); invalidate() }
+                    Mode.TransformMove -> { val a = toDoc(lastX, lastY); val b = toDoc(x, y); vm.transformBy(Matrix().apply { setTranslate(b.x - a.x, b.y - a.y) }) }
+                    Mode.TransformCorner -> { val d = toDoc(x, y); vm.moveCorner(activeCorner, d.x, d.y) }
                     Mode.TransformRotate -> {
-                        val c = vm.transformCenter(); val a = toDoc(lastX, lastY); val b = toDoc(e.x, e.y)
+                        val c = vm.transformCenter(); val a = toDoc(lastX, lastY); val b = toDoc(x, y)
                         val ang = Math.toDegrees((atan2(b.y - c.y, b.x - c.x) - atan2(a.y - c.y, a.x - c.x)).toDouble()).toFloat()
                         vm.transformBy(Matrix().apply { setRotate(ang, c.x, c.y) })
                     }
-                    Mode.GuideDrag -> { val d = toDoc(e.x, e.y); vm.moveVp(guideIndex, d.x, d.y) }
+                    Mode.GuideDrag -> { val d = toDoc(x, y); vm.moveVp(guideIndex, d.x, d.y) }
                     else -> Unit
                 }
-                lastX = e.x; lastY = e.y
+                lastX = x; lastY = y
             }
-            MotionEvent.ACTION_UP -> finish(e, cancelled = false)
-            MotionEvent.ACTION_CANCEL -> finish(e, cancelled = true)
+            MotionEvent.ACTION_UP -> { finish(e, cancelled = false, i = drawIndex(e)); drawId = -1; drawStylus = false }
+            MotionEvent.ACTION_CANCEL -> { finish(e, cancelled = true, i = drawIndex(e)); drawId = -1; drawStylus = false }
         }
         return true
     }
 
-    private fun startPrimary(e: MotionEvent, eraserTip: Boolean, finger: Boolean) {
-        val d = toDoc(e.x, e.y)
+    private fun startPrimary(e: MotionEvent, i: Int, eraserTip: Boolean, finger: Boolean) {
+        val ex = e.getX(i); val ey = e.getY(i)
+        val d = toDoc(ex, ey)
         val g = vm.guides
         if (g.editing && g.perspective > 0) {
-            val idx = g.vps.take(g.perspective).indexOfFirst { val v = toView(it.x, it.y); hypot(v.x - e.x, v.y - e.y) < 32 * density }
+            val idx = g.vps.take(g.perspective).indexOfFirst { val v = toView(it.x, it.y); hypot(v.x - ex, v.y - ey) < 32 * density }
             if (idx >= 0) { guideIndex = idx; mode = Mode.GuideDrag; return }
         }
         when (vm.tool) {
             Tool.Brush, Tool.Eraser -> if (vm.drawMode != DrawMode.Freehand) { mode = Mode.ShapeDraw; vm.shapeDown(d.x, d.y) } else {
-                if (vm.strokeBegin(point(e, 0), eraserTip)) {
+                if (vm.strokeBegin(point(e, i), eraserTip)) {
                     mode = Mode.Draw
                     if (finger) handler.postDelayed(longPress, 450)
                     handler.postDelayed(holdCheck, 600)
                 } else mode = Mode.None
             }
             Tool.Smudge -> {
-                if (vm.strokeBegin(point(e, 0), false)) mode = Mode.Draw else mode = Mode.None
+                if (vm.strokeBegin(point(e, i), false)) mode = Mode.Draw else mode = Mode.None
             }
-            Tool.Eyedropper -> { mode = Mode.Eyedrop; loupePrev = vm.color; sample(e.x, e.y) }
+            Tool.Eyedropper -> { mode = Mode.Eyedrop; loupePrev = vm.color; sample(ex, ey) }
             Tool.Fill -> { if (vm.fillMode == FillMode.Flood) mode = Mode.Fill else { mode = Mode.Gradient; dragStart = d; dragEnd = d } }
             Tool.Select -> when (vm.selectShape) {
                 SelectShape.Lasso -> { mode = Mode.Lasso; lassoPath.reset(); lassoPath.moveTo(d.x, d.y) }
@@ -390,34 +414,35 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
                 if (vm.floating == null && !vm.beginTransform()) { mode = Mode.None; return }
                 val c = viewCorners()
                 val r = rotateHandle(c)
-                activeCorner = (0 until 4).firstOrNull { hypot(c[it * 2] - e.x, c[it * 2 + 1] - e.y) < 28 * density } ?: -1
+                activeCorner = (0 until 4).firstOrNull { hypot(c[it * 2] - ex, c[it * 2 + 1] - ey) < 28 * density } ?: -1
                 mode = when {
                     activeCorner >= 0 -> Mode.TransformCorner
-                    hypot(r.x - e.x, r.y - e.y) < 28 * density -> Mode.TransformRotate
+                    hypot(r.x - ex, r.y - ey) < 28 * density -> Mode.TransformRotate
                     else -> Mode.TransformMove
                 }
             }
         }
     }
 
-    private fun finish(e: MotionEvent, cancelled: Boolean) {
+    private fun finish(e: MotionEvent, cancelled: Boolean, i: Int) {
         handler.removeCallbacks(longPress); handler.removeCallbacks(holdCheck)
         predicted = null
+        val ex = e.getX(i); val ey = e.getY(i)
         val quick = e.eventTime - downTime < 280 && travelled < 24 * density
         when (mode) {
-            Mode.Draw -> if (cancelled) vm.strokeCancel() else { if (e.historySize > 0 || e.pointerCount > 0) vm.strokeMove(point(e, 0)); vm.strokeEnd() }
-            Mode.ShapeDraw -> if (!cancelled) { val d = toDoc(e.x, e.y); vm.shapeUp(d.x, d.y, 28 * density / scale()) }
+            Mode.Draw -> if (cancelled) vm.strokeCancel() else { vm.strokeMove(point(e, i)); vm.strokeEnd() }
+            Mode.ShapeDraw -> if (!cancelled) { val d = toDoc(ex, ey); vm.shapeUp(d.x, d.y, 28 * density / scale()) }
             Mode.Gesture -> if (quick && !cancelled) when {
                 maxPointers == 2 -> { vm.undo(); performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) }
                 maxPointers == 3 -> { vm.redo(); performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) }
                 maxPointers >= 4 -> onToggleFullscreen()
             }
-            Mode.Eyedrop -> { vm.pickColor(vm.color); loupe = null }
-            Mode.Fill -> if (!cancelled) { val d = toDoc(e.x, e.y); vm.fill(d.x, d.y) }
+            Mode.Eyedrop -> { vm.pickColor(vm.color); loupe = null; if (!cancelled) vm.finishPick() }
+            Mode.Fill -> if (!cancelled) { val d = toDoc(ex, ey); vm.fill(d.x, d.y) }
             Mode.Gradient -> { val a = dragStart; val b = dragEnd; if (!cancelled && a != null && b != null && hypot(a.x - b.x, a.y - b.y) > 2) vm.gradient(a.x, a.y, b.x, b.y) }
             Mode.Lasso -> if (!cancelled) { lassoPath.close(); if (travelled > 20 * density) vm.selectPath(Path(lassoPath)) else if (quick) vm.deselect() }
             Mode.Shape -> if (!cancelled) { val r = dragRect(); if (r != null && r.width() > 2 && r.height() > 2) vm.selectPath(Path().apply { if (vm.selectShape == SelectShape.Ellipse) addOval(r, Path.Direction.CW) else addRect(r, Path.Direction.CW) }) else if (quick) vm.deselect() }
-            Mode.Wand -> if (!cancelled) { val d = toDoc(e.x, e.y); vm.magicWand(d.x, d.y) }
+            Mode.Wand -> if (!cancelled) { val d = toDoc(ex, ey); vm.magicWand(d.x, d.y) }
             else -> Unit
         }
         lassoPath.reset(); dragStart = null; dragEnd = null

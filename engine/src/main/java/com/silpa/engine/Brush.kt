@@ -55,7 +55,9 @@ data class BrushSettings(
     val glow: Boolean = false,
     val tipImagePath: String? = null,
     val custom: Boolean = false,
-) : java.io.Serializable
+) : java.io.Serializable {
+    private companion object { private const val serialVersionUID = 1L }
+}
 
 /** Generates and caches brush tip alpha masks. All tips are procedural, so they ship at zero size cost. */
 object TipFactory {

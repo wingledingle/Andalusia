@@ -55,6 +55,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
@@ -121,6 +123,16 @@ fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = vi
         lifecycle.lifecycle.addObserver(obs); onDispose { lifecycle.lifecycle.removeObserver(obs) }
     }
     val snack = remember { SnackbarHostState() }
+    androidx.activity.compose.BackHandler {
+        when {
+            vm.fullscreen -> vm.fullscreen = false
+            vm.panel != Panel.None -> vm.panel = Panel.None
+            vm.referenceImage != null -> vm.referenceImage = null
+            vm.shapePending -> vm.cancelShape()
+            vm.floating != null -> vm.cancelTransform()
+            else -> { vm.saveNow(); onBack() }
+        }
+    }
     LaunchedEffect(vm.toast) { vm.toast?.let { snack.showSnackbar(it); vm.toast = null } }
     var canvasView by remember { mutableStateOf<CanvasView?>(null) }
     val context = LocalContext.current
@@ -201,16 +213,38 @@ private fun TopRail(vm: StudioViewModel, wide: Boolean, onBack: () -> Unit, modi
             SkeuoToolKey(TablerIcons.Wand, "Actions", vm.panel == Panel.Actions, { vm.panel = if (vm.panel == Panel.Actions) Panel.None else Panel.Actions })
         }
         SkeuoRail {
-            SkeuoToolKey(TablerIcons.Palette, "Brush library", vm.panel == Panel.Brushes || vm.panel == Panel.BrushStudio, { vm.panel = if (vm.panel == Panel.Brushes) Panel.None else Panel.Brushes })
+            BrushPill(vm)
             if (wide) SkeuoToolKey(TablerIcons.Photo, "Image Bank", vm.panel == Panel.Bank, { vm.panel = if (vm.panel == Panel.Bank) Panel.None else Panel.Bank })
             SkeuoToolKey(TablerIcons.LayersUnion, "Layers", vm.panel == Panel.Layers, { vm.panel = if (vm.panel == Panel.Layers) Panel.None else Panel.Layers })
             Box(
-                Modifier.size(48.dp).clip(CircleShape).clickable { vm.panel = if (vm.panel == Panel.Color) Panel.None else Panel.Color },
+                Modifier.size(48.dp).clip(CircleShape).clickable(onClickLabel = "Open colors") { vm.panel = if (vm.panel == Panel.Color) Panel.None else Panel.Color }
+                    .androidxSemantics("Current color"),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(Modifier.size(34.dp).clip(CircleShape).background(Color(vm.color)).border(3.dp, Color(0xFFE8E9EE), CircleShape))
             }
             if (wide) SkeuoToolKey(TablerIcons.Maximize, "Full screen", false, { vm.fullscreen = true })
+        }
+    }
+}
+
+private fun Modifier.androidxSemantics(label: String) = this.then(Modifier.semantics { contentDescription = label })
+
+/** Shows which brush is active and opens the library: clearer than an icon that reads as "colors". */
+@Composable
+private fun BrushPill(vm: StudioViewModel) {
+    val b = vm.brush
+    val open = vm.panel == Panel.Brushes || vm.panel == Panel.BrushStudio
+    Box(
+        Modifier.height(48.dp).widthIn(max = 132.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (open) Color(0xFF1F3FD1) else Color(0xFF34363C))
+            .clickable(onClickLabel = "Open brush library") { vm.panel = if (vm.panel == Panel.Brushes) Panel.None else Panel.Brushes }
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column {
+            Text(b.name, style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(b.set, style = MaterialTheme.typography.labelSmall, color = Color(0xB3FFFFFF), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -230,7 +264,7 @@ fun ToolRail(vm: StudioViewModel, vertical: Boolean, available: Dp = 1000.dp) {
                     else {
                         if (vm.tool == Tool.Transform && t != Tool.Transform && vm.floating != null) vm.commitTransform()
                         if (vm.shapePending) vm.finishShape()
-                        vm.tool = t
+                        vm.selectTool(t)
                         if (t == Tool.Transform) vm.beginTransform()
                     }
                 },

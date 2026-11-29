@@ -170,10 +170,11 @@ class Mp4Encoder(file: File, width: Int, height: Int, private val fps: Int) {
     }
 
     private fun drain(end: Boolean) {
+        var idle = 0
         while (true) {
             val i = codec.dequeueOutputBuffer(info, if (end) 10_000 else 0)
             when {
-                i == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!end) return
+                i == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!end || ++idle > 300) return
                 i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> { track = muxer.addTrack(codec.outputFormat); muxer.start() }
                 i >= 0 -> {
                     val buf = codec.getOutputBuffer(i)!!
@@ -187,9 +188,9 @@ class Mp4Encoder(file: File, width: Int, height: Int, private val fps: Int) {
     }
 
     fun finish() {
-        val idx = codec.dequeueInputBuffer(100_000)
-        if (idx >= 0) codec.queueInputBuffer(idx, 0, 0, frame * 1_000_000L / fps, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-        drain(true)
+        var idx = -1; var tries = 0
+        while (idx < 0 && tries++ < 50) { idx = codec.dequeueInputBuffer(100_000); if (idx < 0) drain(false) }
+        if (idx >= 0) { codec.queueInputBuffer(idx, 0, 0, frame * 1_000_000L / fps, MediaCodec.BUFFER_FLAG_END_OF_STREAM); drain(true) }
         codec.stop(); codec.release()
         if (track >= 0) muxer.stop()
         muxer.release()

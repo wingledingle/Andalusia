@@ -182,7 +182,7 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
                 pt[0] = px; pt[1] = py; m.mapPoints(pt)
                 val angle = if (mirror[i]) -ang + mirrorAngle(m) else ang + rotationOf(m)
                 when (b.mode) {
-                    BrushMode.Smudge -> smudgeDab(pt[0], pt[1], d, a, i)
+                    BrushMode.Smudge -> smudgeDab(pt[0], pt[1], b.size, a, i)
                     else -> paintDab(pt[0], pt[1], d, a, angle, c)
                 }
             }
@@ -369,7 +369,7 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         color = argb; layer = target
         transforms = symmetry.transforms()
         mirror = transforms.map { val v = FloatArray(9); it.getValues(v); v[0] * v[4] - v[1] * v[3] < 0 }
-        points.clear(); shape = null; started = false; residual = 0f
+        points.clear(); shape = null; started = false; residual = 0f; lastRaw = null
         buffer = StrokeBuffer(target, brush.mode, brush.opacity, brush.glow).also { compositor.stroke = it }
     }
 
@@ -402,6 +402,8 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
     /** Finishes the stroke and returns the undoable edit. */
     fun end(): Edit? {
         val l = layer ?: return null
+        val lr = lastRaw
+        if (lr != null && shape == null && started) emitTo(lr.x, lr.y, lr.pressure, lr.tilt)
         layer = null
         if (brush.mode == BrushMode.Smudge) {
             carries.clear(); carryD = 0

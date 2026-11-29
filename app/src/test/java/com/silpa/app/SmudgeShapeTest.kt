@@ -71,4 +71,30 @@ class SmudgeShapeTest {
         assertTrue("line drawn", Color.red(out.getPixel(155, 75)) < 100)
         assertTrue("polygon filled", Color.green(out.getPixel(450, 200)) in 100..180)
     }
+
+    @Test fun smudgeWorksWithVaryingPressure() {
+        val w = 400; val h = 200
+        val d = Document(w, h); val l = d.newLayer(); d.layers += l
+        val src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); Canvas(src).drawRect(20f, 20f, 160f, 180f, Paint().apply { color = Color.RED })
+        l.tiles.putAll(splitIntoTiles(src, w, h))
+        val sel = Selection(w, h); val comp = Compositor(d, sel); val eng = StrokeEngine(d, sel, comp)
+        val b = BrushLibrary.byId("Smudge/Finger")!!.copy(size = 40f)
+        eng.begin(l, b, Color.BLACK, Symmetry(), 0f, StrokePoint(100f, 100f, 0.3f, 0f, 0))
+        for (i in 1..50) eng.add(StrokePoint(100f + i * 4f, 100f, 0.3f + (i % 7) * 0.1f, 0f, i * 12L))
+        eng.end()
+        val px = comp.renderFull(paper = false).getPixel(220, 100)
+        assertTrue("pen pressure changes must not stop the smudge: ${Integer.toHexString(px)}", Color.alpha(px) > 40 && Color.red(px) > 150)
+    }
+
+    @Test fun strokeReachesWherePenLifted() {
+        val w = 400; val h = 100
+        val d = Document(w, h); val l = d.newLayer(); d.layers += l
+        val sel = Selection(w, h); val comp = Compositor(d, sel); val eng = StrokeEngine(d, sel, comp)
+        val pen = BrushLibrary.byId("Inking/Studio Pen")!!.copy(size = 6f, sizePressure = false)
+        eng.begin(l, pen, Color.BLACK, Symmetry(), 0.9f, StrokePoint(20f, 50f, 1f, 0f, 0))
+        for (i in 1..10) eng.add(StrokePoint(20f + i * 35f, 50f, 1f, 0f, i * 10L))
+        eng.end()
+        val out = comp.renderFull(paper = false)
+        assertTrue("heavy StreamLine must still finish at the lift point", Color.alpha(out.getPixel(368, 50)) > 0)
+    }
 }

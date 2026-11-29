@@ -274,11 +274,22 @@ private val palettes = linkedMapOf(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ColorPanel(vm: StudioViewModel, close: () -> Unit) {
-    val hsv = remember(vm.color) { FloatArray(3).also { android.graphics.Color.colorToHSV(vm.color, it) } }
-    var hue by remember(vm.color) { mutableStateOf(hsv[0]) }
-    var sat by remember(vm.color) { mutableStateOf(hsv[1]) }
-    var value by remember(vm.color) { mutableStateOf(hsv[2]) }
-    fun commit(h: Float = hue, s: Float = sat, v: Float = value, remember: Boolean = false) { vm.pickColor(android.graphics.Color.HSVToColor(floatArrayOf(h, s, v)), remember) }
+    // Hue is kept as its own state: greys, black and white have no hue, and recomputing it from the
+    // colour would snap the hue bar back to red every time the picker touched an edge.
+    var hue by remember { mutableStateOf(FloatArray(3).also { android.graphics.Color.colorToHSV(vm.color, it) }[0]) }
+    var sat by remember { mutableStateOf(0f) }
+    var value by remember { mutableStateOf(0f) }
+    var mine by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(vm.color) {
+        if (vm.color != mine) {
+            val hsv = FloatArray(3).also { android.graphics.Color.colorToHSV(vm.color, it) }
+            if (hsv[1] > 0.02f && hsv[2] > 0.02f) hue = hsv[0]
+            sat = hsv[1]; value = hsv[2]
+        }
+    }
+    fun commit(h: Float = hue, s: Float = sat, v: Float = value, remember: Boolean = false) {
+        val c = android.graphics.Color.HSVToColor(floatArrayOf(h, s, v)) or 0xFF000000.toInt(); mine = c; vm.pickColor(c, remember)
+    }
     var hex by remember(vm.color) { mutableStateOf("%06X".format(vm.color and 0xFFFFFF)) }
 
     PanelSurface("Color", close) {
@@ -357,7 +368,7 @@ fun LayersPanel(vm: StudioViewModel, close: () -> Unit) {
             itemsIndexed(order, key = { _, i -> doc.layers[i].id }) { _, i ->
                 val l = doc.layers[i]
                 val active = i == doc.activeIndex
-                val thumb = remember(rev, l.id) { vm.layerThumb(l, 120).asImageBitmap() }
+                val thumb = remember(l.id, vm.layerVersions[l.id], doc.width) { vm.layerThumb(l, 120).asImageBitmap() }
                 Column(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                         .background(if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surfaceContainerHigh)
@@ -380,7 +391,14 @@ fun LayersPanel(vm: StudioViewModel, close: () -> Unit) {
                     }
                     if (expanded == l.id && active) {
                         Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp)) {
-                            LabeledSlider("Opacity", l.opacity, 0f..1f) { v -> l.opacity = v; vm.compositor.invalidateAll(); vm.invalidateView() }
+                            var startOpacity by remember(l.id) { mutableStateOf<Float?>(null) }
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Text("Opacity", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(118.dp))
+                                Slider(l.opacity, { v -> if (startOpacity == null) startOpacity = l.opacity; l.opacity = v; vm.compositor.invalidateAll(); vm.invalidateView(); vm.touch() },
+                                    onValueChangeFinished = { startOpacity?.let { s0 -> val v = l.opacity; l.opacity = s0; vm.setLayerProps(i, l.props.copy(opacity = v)) }; startOpacity = null },
+                                    modifier = Modifier.weight(1f))
+                                Text("${(l.opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(52.dp))
+                            }
                             Text("Blend mode", style = MaterialTheme.typography.labelMedium)
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 SilpaBlend.entries.forEach { m -> FilterChip(l.blend == m, { vm.setLayerProps(i, l.props.copy(blend = m)) }, { Text(m.label) }) }

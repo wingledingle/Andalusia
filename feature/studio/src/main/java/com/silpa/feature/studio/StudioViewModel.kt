@@ -94,6 +94,12 @@ class SelectionEdit(private val sel: Selection, private val before: Triple<Boole
  * Owns the open document and every studio operation. The engine is single-threaded (main thread);
  * heavy pixel work runs on Dispatchers.Default and is applied back on main.
  */
+/** Process-wide writer so saves still finish after the studio screen (and its ViewModel) is gone. */
+object SaveScope {
+    val io = Dispatchers.IO.limitedParallelism(1)
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + io)
+}
+
 class StudioViewModel(app: Application) : AndroidViewModel(app) {
     val store = ProjectStore(File(app.filesDir, "projects"))
     private val brushFile = File(app.filesDir, "studio_brushes.bin")
@@ -108,6 +114,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     val history = History(Runtime.getRuntime().maxMemory() / 4)
 
     var revision by mutableIntStateOf(0); private set
+    /** Bumped whenever a layer's pixels change; thumbnails key on this instead of redrawing every layer. */
+    val layerVersions = mutableStateMapOf<String, Int>()
     var canUndo by mutableStateOf(false); private set
     var canRedo by mutableStateOf(false); private set
     var busy by mutableStateOf<String?>(null)
@@ -157,7 +165,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     private val dirty = HashMap<String, MutableSet<Long>>()
     private var saveJob: Job? = null
-    private val ioOne = Dispatchers.IO.limitedParallelism(1)
+    private val ioOne = SaveScope.io
     private var timelapseCount = 0
     private var lastTimelapse = 0L
 
@@ -188,8 +196,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         selection = Selection(d.width, d.height).also { s -> s.onChanged = { selectionVersion++; compositor.invalidateAll(); invalidateView() } }
         compositor = Compositor(d, selection)
         strokes = StrokeEngine(d, selection, compositor)
-        d.onTileChanged = { l, k -> dirty.getOrPut(l.id) { HashSet() } += k; compositor.invalidate(k); scheduleSave() }
-        d.onStructureChanged = { compositor.invalidateAll(); revision++; scheduleSave(); invalidateView() }
+        d.onTileChanged = { l, k -> dirty.getOrPut(l.id) { HashSet() } += k; compositor.invalidate(k); layerVersions[l.id] = (layerVersions[l.id] ?: 0) + 1; scheduleSave() }
+        d.onStructureChanged = {
+            if (d.animation.enabled) d.currentFrame = d.activeIndex.coerceIn(0, maxOf(0, d.layers.lastIndex))
+            compositor.invalidateAll(); revision++; scheduleSave(); invalidateView()
+        }
         history.clear()
         symmetry = Symmetry(cx = d.width / 2f, cy = d.height / 2f)
         guides = Guides(vps = defaultVps(d, 0))
@@ -216,10 +227,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (strokes.isActive) return
         val job = store.prepareSave(d, id, dirty.mapValues { it.value.toSet() }, emptySet(), compositor.renderPreview(512))
         dirty.clear()
-        viewModelScope.launch(ioOne) { runCatching { store.write(job) } }
+        SaveScope.scope.launch { runCatching { store.write(job) } }
     }
 
-    override fun onCleared() { saveNow(); persistBrushes(); super.onCleared() }
+    override fun onCleared() { saveJob?.cancel(); saveNow(); persistBrushes(); super.onCleared() }
 
     private fun commit(e: Edit?) {
         if (e == null) return
@@ -233,7 +244,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         lastTimelapse = now
         val frame = compositor.renderPreview(720)
         val n = timelapseCount++
-        viewModelScope.launch(ioOne) {
+        SaveScope.scope.launch {
             runCatching { FileOutputStream(File(store.timelapseDir(id), "%06d.jpg".format(n))).use { Export.image(frame, Bitmap.CompressFormat.JPEG, 82, it) } }
             frame.recycle()
         }
@@ -258,8 +269,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Apply a brush to the current tool (smudge/erase tools can use any brush's tip, like Procreate). */
-    fun useBrushForCurrentTool(b: BrushSettings) {
+    private val brushSizes = HashMap<String, Pair<Float, Float>>()
+
+    fun useBrushForCurrentTool(picked: BrushSettings) {
         val t = if (tool == Tool.Smudge || tool == Tool.Eraser) tool else Tool.Brush
+        toolBrush[t]?.let { cur -> brushSizes[cur.id] = cur.size to cur.opacity }
+        val b = brushSizes[picked.id]?.let { (sz, op) -> picked.copy(size = sz, opacity = op) } ?: picked
         toolBrush[t] = when (t) {
             Tool.Smudge -> b.copy(mode = BrushMode.Smudge)
             Tool.Eraser -> b.copy(mode = BrushMode.Erase)
@@ -312,8 +327,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun pickColor(c: Int, remember: Boolean = true) {
         color = c or 0xFF000000.toInt()
-        prefs.edit().putInt("color", color).apply()
-        if (remember) rememberColor(color)
+        if (remember) { prefs.edit().putInt("color", color).apply(); rememberColor(color) }
     }
 
     private fun rememberColor(c: Int) {
@@ -469,25 +483,48 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelShape() { strokes.cancel(); shapePoints = emptyList(); shapePending = false; invalidateView() }
 
+    private var toolBeforePick = Tool.Brush
+    fun selectTool(t: Tool) { if (t == Tool.Eyedropper && tool != Tool.Eyedropper) toolBeforePick = tool; tool = t }
+    fun finishPick() { if (tool == Tool.Eyedropper) tool = toolBeforePick }
+
     fun eyedrop(x: Float, y: Float, remember: Boolean = false): Int {
         val c = compositor.pixelAt(x.toInt(), y.toInt())
         if (Color.alpha(c) > 0) pickColor(c, remember)
         return c
     }
 
+    /** What the bucket and magic wand "see": reference layers if any are marked, else all layers or just the active one. */
+    private fun regionSource(d: Document): Bitmap {
+        val refs = d.layers.filter { it.reference && it.visible }
+        return when {
+            refs.isNotEmpty() -> Bitmap.createBitmap(d.width, d.height, Bitmap.Config.ARGB_8888).also { out ->
+                val c = android.graphics.Canvas(out); refs.forEach { r -> val b = r.toBitmap(); c.drawBitmap(b, 0f, 0f, null); b.recycle() }
+                if (!d.active.reference) { val a = d.active.toBitmap(); c.drawBitmap(a, 0f, 0f, null); a.recycle() }
+            }
+            fillAllLayers -> compositor.renderFull(paper = false)
+            else -> d.active.toBitmap()
+        }
+    }
+
+    private val tooBig = "This canvas is too large for that on this device. Try a smaller canvas or close other apps."
+
     fun fill(x: Float, y: Float) {
         val d = doc ?: return; val l = d.active
         if (l.locked) { toast = "“${l.name}” is locked"; return }
+        if (x < 0 || y < 0 || x >= d.width || y >= d.height) return
         busy = "Filling…"
         val tol = fillTolerance.toInt(); val c = color
         viewModelScope.launch {
             kotlinx.coroutines.yield()
-            val src = if (fillAllLayers) compositor.renderFull(paper = false) else l.toBitmap()
-            val mask = withContext(Dispatchers.Default) {
-                val px = IntArray(d.width * d.height); src.getPixels(px, 0, d.width, 0, 0, d.width, d.height); src.recycle()
-                Ops.floodMask(px, d.width, d.height, x.toInt(), y.toInt(), tol, 1)
-            }
-            commit(Ops.fillMask("Fill", l, d, selection, mask, c)); rememberColor(c); busy = null
+            runCatching {
+                val src = regionSource(d)
+                val mask = withContext(Dispatchers.Default) {
+                    val px = IntArray(d.width * d.height); src.getPixels(px, 0, d.width, 0, 0, d.width, d.height); src.recycle()
+                    Ops.floodMask(px, d.width, d.height, x.toInt(), y.toInt(), tol, 1)
+                }
+                commit(Ops.fillMask("Fill", l, d, selection, mask, c)); rememberColor(c)
+            }.onFailure { toast = if (it is OutOfMemoryError) tooBig else "Fill failed: ${it.message}" }
+            busy = null
         }
     }
 
@@ -510,15 +547,20 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun magicWand(x: Float, y: Float) {
         val d = doc ?: return
-        val src = if (fillAllLayers) compositor.renderFull(paper = false) else d.active.toBitmap()
+        if (x < 0 || y < 0 || x >= d.width || y >= d.height) return
         val tol = fillTolerance.toInt()
+        busy = "Selecting…"
         viewModelScope.launch {
-            busy = "Selecting…"
-            val mask = withContext(Dispatchers.Default) {
-                val px = IntArray(d.width * d.height); src.getPixels(px, 0, d.width, 0, 0, d.width, d.height)
-                Ops.floodMask(px, d.width, d.height, x.toInt(), y.toInt(), tol, 0)
-            }
-            selectionChange { selection.fromMask(mask, selectOp) }; busy = null
+            kotlinx.coroutines.yield()
+            runCatching {
+                val src = regionSource(d)
+                val mask = withContext(Dispatchers.Default) {
+                    val px = IntArray(d.width * d.height); src.getPixels(px, 0, d.width, 0, 0, d.width, d.height); src.recycle()
+                    Ops.floodMask(px, d.width, d.height, x.toInt(), y.toInt(), tol, 0)
+                }
+                selectionChange { selection.fromMask(mask, selectOp) }
+            }.onFailure { toast = if (it is OutOfMemoryError) tooBig else "Selection failed: ${it.message}" }
+            busy = null
         }
     }
 
@@ -560,7 +602,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (floating != null) return true
         val l = d.active
         if (l.locked) { toast = "“${l.name}” is locked"; return false }
-        val f = Ops.lift(l, selection, d) ?: run { toast = "Nothing to transform on this layer"; return false }
+        val f = runCatching { Ops.lift(l, selection, d) }.getOrElse { toast = if (it is OutOfMemoryError) tooBig else "Couldn't start transform"; return false }
+            ?: run { toast = "Nothing to transform on this layer"; return false }
         floating = f
         compositor.liftedLayer = l; compositor.liftedTiles = f.remainder; compositor.invalidateAll()
         val r = f.origin
@@ -609,7 +652,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun commitTransform() {
         val d = doc ?: return; val f = floating ?: return
-        val e = Ops.commitTransform(d.active, f, transformMatrix(), d)
+        val target = compositor.liftedLayer ?: d.active
+        val e = Ops.commitTransform(target, f, transformMatrix(), d)
         compositor.liftedLayer = null; compositor.liftedTiles = emptyMap(); compositor.invalidateAll()
         floating = null
         if (selection.active) { val before = selection.snapshot(); selection.clear(); commit(com.silpa.engine.CompoundEdit("Transform", listOf(e, SelectionEdit(selection, before, selection.snapshot())))) }
@@ -643,6 +687,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         structure("Move layer") { val l = it.layers.removeAt(from); it.layers.add(to, l); it.activeIndex = to }
     }
     fun setLayerProps(i: Int, p: LayerProps) = structure("Layer settings") { it.layers[i].props = p }
+    /** Live (not yet committed) change, e.g. while an opacity slider is being dragged. */
+    fun touch() { revision++ }
     fun mergeDown(i: Int) { val d = doc ?: return; commit(Ops.mergeDown(d, i)) }
     fun clearLayer(i: Int) {
         val d = doc ?: return; val l = d.layers[i]
@@ -701,11 +747,15 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun applyFilter(kind: FilterKind, v: List<Float>) {
         val d = doc ?: return; val l = d.active
         if (l.locked) { toast = "“${l.name}” is locked"; return }
-        val full = l.toBitmap()
+        busy = "Applying ${kind.label}…"
         viewModelScope.launch {
-            busy = "Applying ${kind.label}…"
-            val out = withContext(Dispatchers.Default) { Filters.apply(kind, v, full) }
-            commit(Ops.replaceContent(kind.label, l, out, selection, d)); busy = null
+            kotlinx.coroutines.yield()
+            runCatching {
+                val full = l.toBitmap()
+                val out = withContext(Dispatchers.Default) { Filters.apply(kind, v, full) }
+                commit(Ops.replaceContent(kind.label, l, out, selection, d))
+            }.onFailure { toast = if (it is OutOfMemoryError) tooBig else "${kind.label} failed: ${it.message}" }
+            busy = null
         }
     }
 
@@ -798,8 +848,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val d = doc ?: return; val id = projectId ?: return
         saveNow()
         val ctx = getApplication<Application>()
-        val flat = if (f in listOf(Format.PNG, Format.JPG, Format.WEBP, Format.PDF, Format.PSD)) compositor.renderFull(paper = f != Format.PNG || d.paperVisible) else null
-        val frames = if (f == Format.GIF || f == Format.MP4) renderFrames(d, if (f == Format.GIF) 720 else 1280) else null
+        val prepared = runCatching {
+            val flat = if (f in listOf(Format.PNG, Format.JPG, Format.WEBP, Format.PDF, Format.PSD)) compositor.renderFull(paper = f != Format.PNG || d.paperVisible) else null
+            val frames = if (f == Format.GIF || f == Format.MP4) renderFrames(d, if (f == Format.GIF) 720 else 1280) else null
+            flat to frames
+        }.getOrElse { toast = if (it is OutOfMemoryError) tooBig else "Export failed: ${it.message}"; return }
+        val flat = prepared.first; val frames = prepared.second
         viewModelScope.launch {
             busy = "Exporting ${f.label}…"
             val r = runCatching {

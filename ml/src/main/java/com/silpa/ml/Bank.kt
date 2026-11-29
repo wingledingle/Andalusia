@@ -86,6 +86,20 @@ class Bank private constructor(private val context: Context) {
         flag.writeText("1")
     }
 
+    /**
+     * Mostly-white images (line art, sketches) all hash alike, so the perceptual hash alone would call
+     * different drawings duplicates. Require a confident hash with real structure, and agreement from
+     * the image embedding when one exists.
+     */
+    private fun isDuplicate(old: BankItem, a: Analysis): Boolean {
+        if (old.parent != null) return false
+        val bits = java.lang.Long.bitCount(a.hash)
+        if (bits < 10 || bits > 54) return false
+        if (Analyzer.hamming(old.hash, a.hash) > 2) return false
+        val e1 = old.embedding; val e2 = a.embedding
+        return if (e1 != null && e2 != null) Analyzer.cosine(e1, e2) > 0.97f else old.palette == a.palette
+    }
+
     private fun examples() = _items.value.filter { it.embedding != null && (it.corrected || it.source.startsWith("Silpa starter")) }.map { it.embedding!! to it.category }
 
     suspend fun import(bmp: Bitmap, source: String, presetCategory: String? = null, splitFaces: Boolean = true): ImportResult = withContext(Dispatchers.Default) {
@@ -93,7 +107,7 @@ class Bank private constructor(private val context: Context) {
         _busy.value++
         try {
             val a = runCatching { analyzer.analyze(bmp, examples()) }.getOrElse { return@withContext ImportResult.Failed(it.message ?: "Couldn't analyze image") }
-            _items.value.firstOrNull { Analyzer.hamming(it.hash, a.hash) <= 3 && it.parent == null }?.let { return@withContext ImportResult.Duplicate(it) }
+            _items.value.firstOrNull { isDuplicate(it, a) }?.let { return@withContext ImportResult.Duplicate(it) }
             val main = save(bmp, a, presetCategory ?: a.category, source, presetCategory != null, null)
             val added = mutableListOf(main)
             if (splitFaces && presetCategory == null) {

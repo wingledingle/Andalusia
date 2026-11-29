@@ -49,6 +49,14 @@ object Ads {
         if (started.compareAndSet(false, true)) Thread { MobileAds.initialize(activity) }.start()
     }
 
+    /** Whether the law requires offering a way to change ad consent (e.g. EEA/UK users). */
+    fun privacyOptionsRequired(activity: Activity) =
+        UserMessagingPlatform.getConsentInformation(activity).privacyOptionsRequirementStatus ==
+            com.google.android.ump.ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
+
+    /** Re-opens Google's consent form so users can change their ad privacy choice at any time. */
+    fun showPrivacyOptions(activity: Activity) = UserMessagingPlatform.showPrivacyOptionsForm(activity) { }
+
     fun canShow(activity: Activity) = started.get() && UserMessagingPlatform.getConsentInformation(activity).canRequestAds()
 }
 

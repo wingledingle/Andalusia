@@ -442,7 +442,7 @@ fun Timeline(vm: StudioViewModel) {
             IconButton(vm::togglePlay) { Icon(if (vm.playing) TablerIcons.PlayerPause else TablerIcons.PlayerPlay, if (vm.playing) "Pause" else "Play") }
             LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 itemsIndexed(d.layers, key = { _, l -> l.id }) { i, l ->
-                    val thumb = remember(rev, l.id) { vm.layerThumb(l, 96).asImageBitmap() }
+                    val thumb = remember(l.id, vm.layerVersions[l.id]) { vm.layerThumb(l, 96).asImageBitmap() }
                     val sel = i == d.activeIndex
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.size(56.dp, 44.dp).clip(RoundedCornerShape(8.dp)).background(Color.White)

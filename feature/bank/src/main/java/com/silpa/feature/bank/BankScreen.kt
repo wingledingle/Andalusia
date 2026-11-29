@@ -71,6 +71,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.silpa.core.design.SilpaSkeuo
 import com.silpa.core.design.SkeuoPill
 import com.silpa.core.design.Spacing
@@ -181,8 +183,10 @@ fun BankScreen(modifier: Modifier = Modifier, incoming: List<Uri> = emptyList(),
                     LazyRow(contentPadding = PaddingValues(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(colorDots) { (name, c) ->
                             val sel = color == name
-                            Box(Modifier.size(30.dp).clip(CircleShape).background(Color(c)).border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color(0x55FFFFFF), CircleShape)
-                                .clickable { color = if (sel) null else name; similarTo = null })
+                            Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClickLabel = "Filter by $name") { color = if (sel) null else name; similarTo = null }
+                                .semantics { contentDescription = "$name${if (sel) ", selected" else ""}" }, contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(30.dp).clip(CircleShape).background(Color(c)).border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color(0x55FFFFFF), CircleShape))
+                            }
                         }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

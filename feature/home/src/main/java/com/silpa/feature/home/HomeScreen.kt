@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -212,6 +213,10 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
                         if (!pro) SkeuoPill(Modifier.combinedClickable(onClick = { showPro = true }), palette = io.github.skeuocompose.SkeuoPalettes.Gold) {
                             Row(verticalAlignment = Alignment.CenterVertically) { Icon(TablerIcons.Crown, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Go Pro", fontWeight = FontWeight.SemiBold) }
                         } else SkeuoPill(palette = SilpaSkeuo.Cobalt) { Text("Pro", fontWeight = FontWeight.SemiBold) }
+                        val act = ctx as? Activity
+                        if (!pro && act != null && com.silpa.monetization.Ads.privacyOptionsRequired(act)) {
+                            TextButton({ com.silpa.monetization.Ads.showPrivacyOptions(act) }) { Text("Ad privacy") }
+                        }
                     }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) { Hero(wide) { create(3000, 3000, "Untitled") } }
@@ -285,7 +290,12 @@ private fun SectionTitle(t: String) = Text(t, style = MaterialTheme.typography.t
 @Composable
 private fun Hero(wide: Boolean, onStart: () -> Unit) {
     val pager = rememberPagerState { HeroArt.size }
-    LaunchedEffect(pager) { while (true) { delay(5000); pager.animateScrollToPage((pager.currentPage + 1) % HeroArt.size) } }
+    // Auto-advance, but never while the user is touching or swiping the carousel.
+    val dragged by pager.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(pager, dragged) {
+        if (dragged) return@LaunchedEffect
+        while (true) { delay(5000); if (!pager.isScrollInProgress) pager.animateScrollToPage((pager.currentPage + 1) % HeroArt.size) }
+    }
     val lines = listOf("Draw your world", "Characters come alive", "Ink like a pro", "Paint anywhere", "Sketch every day", "Your story, your style", "Classic meets new")
     val tints = listOf(Color(0xFF1F3FD1), Color(0xFF7A2E8E), Color(0xFF0E6E8C), Color(0xFF8C3A2B), Color(0xFF2E6B3F), Color(0xFF6B4E1F), Color(0xFF3A2E6B))
     Column {
