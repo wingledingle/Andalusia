@@ -57,3 +57,12 @@ class A19Bank : ShotBase() {
         compose.onRoot().captureRoboImage("build/audit/19_bank.png")
     }
 }
+
+class A20LayersRich : Audit("20_layers_rich", {
+    addFolder()
+    addAdjustmentLayer(com.silpa.engine.FilterKind.Curves)
+    addMask(doc!!.layers.indexOfFirst { it.name == "Ink" })
+    panel = Panel.Layers
+})
+class A21MaskEditing : Audit("21_mask_editing", { addMask(doc!!.activeIndex) })
+class A22Clone : Audit("22_clone", { selectTool(Tool.Clone); setCloneSource(500f, 800f) })

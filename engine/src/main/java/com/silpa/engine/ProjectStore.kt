@@ -55,6 +55,10 @@ class ProjectStore(private val root: File) {
                     put("id", l.id); put("name", l.name); put("visible", l.visible); put("opacity", l.opacity.toDouble())
                     put("blend", l.blend.name); put("alphaLock", l.alphaLock); put("clipping", l.clipping)
                     put("locked", l.locked); put("reference", l.reference)
+                    put("kind", l.kind.name); l.groupId?.let { put("groupId", it) }; put("collapsed", l.collapsed); put("mask", l.mask != null)
+                    l.adjust?.let { a -> put("adjust", JSONObject().put("kind", a.kind.name).put("values", JSONArray(a.values.map { it.toDouble() })).put("c1", a.c1).put("c2", a.c2)) }
+                    l.text?.let { t -> put("text", JSONObject().put("text", t.text).put("size", t.size.toDouble()).put("family", t.family).put("bold", t.bold).put("italic", t.italic)
+                        .put("align", t.align).put("outline", t.outline).put("color", t.color).put("x", t.x.toDouble()).put("y", t.y.toDouble())) }
                 })
             }
         })
@@ -77,10 +81,17 @@ class ProjectStore(private val root: File) {
             l.visible = o.optBoolean("visible", true); l.opacity = o.optDouble("opacity", 1.0).toFloat()
             l.blend = runCatching { SilpaBlend.valueOf(o.optString("blend", "Normal")) }.getOrDefault(SilpaBlend.Normal)
             l.alphaLock = o.optBoolean("alphaLock"); l.clipping = o.optBoolean("clipping"); l.locked = o.optBoolean("locked"); l.reference = o.optBoolean("reference")
-            File(d, "layers/${l.id}").listFiles()?.forEach { f ->
+            l.kind = runCatching { LayerKind.valueOf(o.optString("kind", "Raster")) }.getOrDefault(LayerKind.Raster)
+            l.groupId = o.optString("groupId").ifBlank { null }; l.collapsed = o.optBoolean("collapsed")
+            o.optJSONObject("adjust")?.let { a -> runCatching { l.adjust = AdjustSpec(FilterKind.valueOf(a.getString("kind")), a.getJSONArray("values").let { v -> (0 until v.length()).map { v.getDouble(it).toFloat() } }, a.optInt("c1"), a.optInt("c2")) } }
+            o.optJSONObject("text")?.let { t -> l.text = TextSpec(t.getString("text"), t.getDouble("size").toFloat(), t.optString("family", "sans-serif"), t.optBoolean("bold"), t.optBoolean("italic"),
+                t.optInt("align", 1), t.optBoolean("outline"), t.optInt("color"), t.optDouble("x").toFloat(), t.optDouble("y").toFloat()) }
+            fun loadTiles(into: Layer) = File(d, "layers/${into.id}").listFiles()?.forEach { f ->
                 val parts = f.nameWithoutExtension.split('_')
-                if (parts.size == 2) BitmapFactory.decodeFile(f.path, opts)?.let { l.tiles[tileKey(parts[0].toInt(), parts[1].toInt())] = it }
+                if (parts.size == 2) BitmapFactory.decodeFile(f.path, opts)?.let { into.tiles[tileKey(parts[0].toInt(), parts[1].toInt())] = it }
             }
+            loadTiles(l)
+            if (o.optBoolean("mask")) l.mask = doc.newMask(l).also { loadTiles(it) }
             doc.layers += doc.attach(l)
         }
         if (doc.layers.isEmpty()) doc.layers += doc.newLayer("Layer 1")
@@ -93,11 +104,12 @@ class ProjectStore(private val root: File) {
 
     fun prepareSave(doc: Document, id: String, dirty: Map<String, Set<Long>>, fullLayers: Set<String>, thumb: Bitmap?): SaveJob {
         val list = ArrayList<Triple<String, Long, Bitmap?>>()
-        for (l in doc.layers) {
+        val all = doc.layers.flatMap { listOfNotNull(it, it.mask) }
+        for (l in all) {
             val keys = if (l.id in fullLayers || !File(dir(id), "layers/${l.id}").exists()) l.tiles.keys.toSet() + (dirty[l.id] ?: emptySet()) else dirty[l.id] ?: continue
             for (k in keys) list += Triple(l.id, k, l.tiles[k]?.copy(Bitmap.Config.ARGB_8888, false))
         }
-        return SaveJob(id, meta(doc).toString(), list, doc.layers.map { it.id }.toSet(), thumb)
+        return SaveJob(id, meta(doc).toString(), list, all.map { it.id }.toSet(), thumb)
     }
 
     fun write(job: SaveJob) {

@@ -89,6 +89,31 @@ class Selection(private val width: Int, private val height: Int) {
         onChanged?.invoke()
     }
 
+    /** Softens the selection edge by [radius] canvas pixels. */
+    fun feather(radius: Float) {
+        if (!active || radius <= 0f) return
+        val px = IntArray(width * height)
+        for ((k, t) in tiles) {
+            val a = IntArray(TILE * TILE); t.getPixels(a, 0, TILE, 0, 0, TILE, TILE)
+            val ox = keyX(k) * TILE; val oy = keyY(k) * TILE
+            for (y in 0 until TILE) { val gy = oy + y; if (gy >= height) break
+                for (x in 0 until TILE) { val gx = ox + x; if (gx >= width) break; px[gy * width + gx] = a[y * TILE + x] and 0xFF000000.toInt() } }
+        }
+        val blurred = Filters.blur(px, width, height, radius)
+        tiles.clear()
+        for (ty in 0 until tilesY) for (tx in 0 until tilesX) {
+            val a = IntArray(TILE * TILE); var any = false
+            for (y in 0 until TILE) { val gy = ty * TILE + y; if (gy >= height) break
+                for (x in 0 until TILE) { val gx = tx * TILE + x; if (gx >= width) break
+                    val v = blurred[gy * width + gx] and 0xFF000000.toInt(); if (v != 0) { a[y * TILE + x] = v; any = true } } }
+            if (!any) continue
+            val t = Bitmap.createBitmap(TILE, TILE, Bitmap.Config.ALPHA_8)
+            Canvas(t).drawBitmap(Bitmap.createBitmap(a, TILE, TILE, Bitmap.Config.ARGB_8888), 0f, 0f, null)
+            tiles[tileKey(tx, ty)] = t
+        }
+        active = tiles.isNotEmpty(); onChanged?.invoke()
+    }
+
     fun invert() {
         if (!active) { selectAll(); return }
         val p = Paint().apply { blendMode = BlendMode.DST_OUT }

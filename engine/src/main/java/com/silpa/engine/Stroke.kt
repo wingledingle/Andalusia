@@ -100,7 +100,8 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         started = false; residual = 0f; velocity = 0f; lastRaw = p
         fx = p.x; fy = p.y
         carries.clear(); carryD = 0; smudgeBefore.clear(); smudgeOwned.clear()
-        if (settings.mode != BrushMode.Smudge) {
+        if (settings.mode == BrushMode.Clone) cloneSource = HashMap(target.tiles)
+        if (settings.mode != BrushMode.Smudge && settings.mode != BrushMode.Clone) {
             buffer = StrokeBuffer(target, settings.mode, settings.opacity, settings.glow).also { compositor.stroke = it }
         }
         add(p)
@@ -183,6 +184,7 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
                 val angle = if (mirror[i]) -ang + mirrorAngle(m) else ang + rotationOf(m)
                 when (b.mode) {
                     BrushMode.Smudge -> smudgeDab(pt[0], pt[1], b.size, a, i)
+                    BrushMode.Clone -> cloneDab(pt[0], pt[1], d, a * b.opacity)
                     else -> paintDab(pt[0], pt[1], d, a, angle, c)
                 }
             }
@@ -348,6 +350,68 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         }
     }
 
+    // ---- Clone stamp ----
+    private var cloneSource: Map<Long, Bitmap> = emptyMap()
+    var cloneDx = 0f; var cloneDy = 0f
+    private val cloneTips = HashMap<Int, FloatArray>()
+
+    /** Paints pixels copied from (x + dx, y + dy) of the layer as it was when the stroke began. */
+    private fun cloneDab(x: Float, y: Float, diameter: Float, alpha: Float) {
+        val d = ceil(diameter).toInt().coerceIn(2, 320)
+        val tip = cloneTips.getOrPut(d) {
+            val t = Bitmap.createScaledBitmap(TipFactory.tip(brush), d, d, true)
+            val px = IntArray(d * d); t.getPixels(px, 0, d, 0, 0, d, d); FloatArray(d * d) { (px[it] ushr 24) / 255f }
+        }
+        val left = kotlin.math.round(x - d / 2f).toInt(); val top = kotlin.math.round(y - d / 2f).toInt()
+        val sl = kotlin.math.round(left + cloneDx).toInt(); val st = kotlin.math.round(top + cloneDy).toInt()
+        val src = IntArray(d * d); gather(cloneSource, sl, st, d, src)
+        val cur = IntArray(d * d); gather(layer!!.tiles, left, top, d, cur)
+        val a = FloatArray(4); val b = FloatArray(4)
+        val out = IntArray(d * d) { i ->
+            val t = tip[i] * alpha.coerceIn(0f, 1f)
+            if (t <= 0f) cur[i] else { premul(cur[i], a, 0); premul(src[i], b, 0)
+                unpremul(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t) }
+        }
+        writeRegion(left, top, d, out)
+    }
+
+    private fun gather(tiles: Map<Long, Bitmap>, left: Int, top: Int, d: Int, into: IntArray) {
+        java.util.Arrays.fill(into, 0)
+        val tx0 = floor(left.toFloat() / TILE).toInt(); val tx1 = floor((left + d - 1).toFloat() / TILE).toInt()
+        val ty0 = floor(top.toFloat() / TILE).toInt(); val ty1 = floor((top + d - 1).toFloat() / TILE).toInt()
+        for (ty in ty0..ty1) for (tx in tx0..tx1) {
+            val t = tiles[tileKey(tx, ty)] ?: continue
+            val ox = tx * TILE; val oy = ty * TILE
+            val x0 = maxOf(left, ox); val y0 = maxOf(top, oy); val x1 = minOf(left + d, ox + TILE); val y1 = minOf(top + d, oy + TILE)
+            if (x1 > x0 && y1 > y0) t.getPixels(into, (y0 - top) * d + (x0 - left), d, x0 - ox, y0 - oy, x1 - x0, y1 - y0)
+        }
+    }
+
+    /** Writes a d×d block of unpremultiplied pixels back into the layer (copy-on-write, selection-aware). */
+    private fun writeRegion(left: Int, top: Int, d: Int, out: IntArray) {
+        val l = layer!!
+        val tx0 = floor(left.toFloat() / TILE).toInt().coerceAtLeast(0); val tx1 = floor((left + d - 1).toFloat() / TILE).toInt().coerceAtMost(doc.tilesX - 1)
+        val ty0 = floor(top.toFloat() / TILE).toInt().coerceAtLeast(0); val ty1 = floor((top + d - 1).toFloat() / TILE).toInt().coerceAtMost(doc.tilesY - 1)
+        for (ty in ty0..ty1) for (tx in tx0..tx1) {
+            val k = tileKey(tx, ty); val ox = tx * TILE; val oy = ty * TILE
+            val mask = selection.maskFor(k)
+            if (mask === Selection.EMPTY) continue
+            val x0 = maxOf(left, ox, 0); val y0 = maxOf(top, oy, 0); val x1 = minOf(left + d, ox + TILE, doc.width); val y1 = minOf(top + d, oy + TILE, doc.height)
+            if (x1 <= x0 || y1 <= y0) continue
+            val t = editable(k)
+            val w = x1 - x0; val h = y1 - y0
+            val patch = IntArray(w * h)
+            val old = if (mask != null) IntArray(w * h).also { t.getPixels(it, 0, w, x0 - ox, y0 - oy, w, h) } else null
+            val m = if (mask != null) IntArray(w * h).also { mask.getPixels(it, 0, w, x0 - ox, y0 - oy, w, h) } else null
+            for (yy in 0 until h) for (xx in 0 until w) {
+                val v = out[(y0 - top + yy) * d + (x0 - left + xx)]
+                patch[yy * w + xx] = if (m == null) v else lerpColor(old!![yy * w + xx], v, (m[yy * w + xx] ushr 24) / 255f)
+            }
+            t.setPixels(patch, 0, w, x0 - ox, y0 - oy, w, h)
+            l.touched(k); compositor.invalidate(k)
+        }
+    }
+
     private fun premul(c: Int, o: FloatArray, at: Int) {
         val a = (c ushr 24).toFloat(); val f = a / 255f
         o[at] = a; o[at + 1] = ((c shr 16) and 255) * f; o[at + 2] = ((c shr 8) and 255) * f; o[at + 3] = (c and 255) * f
@@ -409,8 +473,8 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         val lr = lastRaw
         if (lr != null && shape == null && started) emitTo(lr.x, lr.y, lr.pressure, lr.tilt)
         layer = null
-        if (brush.mode == BrushMode.Smudge) {
-            carries.clear(); carryD = 0
+        if (brush.mode == BrushMode.Smudge || brush.mode == BrushMode.Clone) {
+            carries.clear(); carryD = 0; cloneSource = emptyMap()
             if (smudgeBefore.isEmpty()) return null
             val after = smudgeOwned.associateWith { l.tiles[it] }
             return TileEdit(brush.name, l, HashMap(smudgeBefore), after)

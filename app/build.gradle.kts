@@ -29,8 +29,8 @@ android {
         applicationId = "com.silpa.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 105
-        versionName = "1.1.0"
+        versionCode = 106
+        versionName = "1.2.0"
         manifestPlaceholders["admobAppId"] = admobAppId
         buildConfigField("String", "ADMOB_BANNER_ID", "\"$admobBannerId\"")
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")

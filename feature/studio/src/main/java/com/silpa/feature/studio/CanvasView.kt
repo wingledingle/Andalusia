@@ -54,7 +54,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
     private val handler = Handler(Looper.getMainLooper())
     private val density = resources.displayMetrics.density
 
-    private enum class Mode { None, Draw, ShapeDraw, Gesture, Eyedrop, Lasso, Shape, Wand, Fill, Gradient, TransformMove, TransformCorner, TransformRotate, GuideDrag, Pan }
+    private enum class Mode { None, Draw, ShapeDraw, CloneSource, Gesture, Eyedrop, Lasso, Shape, Wand, Fill, Gradient, TransformMove, TransformCorner, TransformRotate, GuideDrag, Pan }
     private var mode = Mode.None
     private var maxPointers = 0
     private var downTime = 0L
@@ -169,6 +169,14 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         if (mode == Mode.Shape) dragRect()?.let { r -> marching(canvas, Path().apply { if (vm.selectShape == SelectShape.Ellipse) addOval(r, Path.Direction.CW) else addRect(r, Path.Direction.CW) }) }
         if (mode == Mode.Gradient) { val a = dragStart; val b = dragEnd; if (a != null && b != null) { val va = toView(a.x, a.y); val vb = toView(b.x, b.y); overlay.color = Color.WHITE; canvas.drawLine(va.x, va.y, vb.x, vb.y, overlay); canvas.drawCircle(va.x, va.y, 8 * density, overlay); canvas.drawCircle(vb.x, vb.y, 8 * density, overlay) } }
         if (vm.floating != null) drawTransformBox(canvas)
+        if (vm.tool == Tool.Clone) {
+            val at = if (mode == Mode.Draw) toDoc(lastX, lastY).let { vm.cloneSampleAt(it.x, it.y) } else vm.cloneSource
+            at?.let { p -> val v = toView(p.x, p.y); val r = 14 * density
+                val cp = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2 * density }
+                for ((col, w) in listOf(0xAA000000.toInt() to 4f, Color.WHITE to 2f)) { cp.color = col; cp.strokeWidth = w * density
+                    canvas.drawCircle(v.x, v.y, r, cp); canvas.drawLine(v.x - r * 1.6f, v.y, v.x + r * 1.6f, v.y, cp); canvas.drawLine(v.x, v.y - r * 1.6f, v.x, v.y + r * 1.6f, cp) } }
+            if (mode == Mode.Draw) postInvalidateOnAnimation()
+        }
         if (vm.shapePending && vm.shapePoints.isNotEmpty()) {
             val hp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
             vm.shapePoints.forEachIndexed { i, q ->
@@ -328,7 +336,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
     private var drawStylus = false
     private fun isPen(e: MotionEvent, i: Int) = e.getToolType(i).let { it == MotionEvent.TOOL_TYPE_STYLUS || it == MotionEvent.TOOL_TYPE_ERASER }
     private fun drawIndex(e: MotionEvent) = e.findPointerIndex(drawId).takeIf { it >= 0 } ?: 0
-    private val toolModes = setOf(Mode.Draw, Mode.ShapeDraw, Mode.Eyedrop, Mode.Lasso, Mode.Shape, Mode.Gradient, Mode.Fill, Mode.Wand, Mode.TransformMove, Mode.TransformCorner, Mode.TransformRotate, Mode.GuideDrag)
+    private val toolModes = setOf(Mode.CloneSource, Mode.Draw, Mode.ShapeDraw, Mode.Eyedrop, Mode.Lasso, Mode.Shape, Mode.Gradient, Mode.Fill, Mode.Wand, Mode.TransformMove, Mode.TransformCorner, Mode.TransformRotate, Mode.GuideDrag)
 
     private fun beginPrimary(e: MotionEvent, i: Int) {
         drawId = e.getPointerId(i); drawStylus = isPen(e, i)
@@ -427,6 +435,10 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
             Tool.Smudge -> {
                 if (vm.strokeBegin(point(e, i), false)) mode = Mode.Draw else mode = Mode.None
             }
+            Tool.Clone -> {
+                mode = if (vm.pickingCloneSource || vm.cloneSource == null) Mode.CloneSource
+                else if (vm.strokeBegin(point(e, i), eraserTip)) Mode.Draw else Mode.None
+            }
             Tool.Eyedropper -> { mode = Mode.Eyedrop; loupePrev = vm.color; sample(ex, ey) }
             Tool.Fill -> { if (vm.fillMode == FillMode.Flood) mode = Mode.Fill else { mode = Mode.Gradient; dragStart = d; dragEnd = d } }
             Tool.Select -> when (vm.selectShape) {
@@ -456,6 +468,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         when (mode) {
             Mode.Draw -> if (cancelled) vm.strokeCancel() else { vm.strokeMove(point(e, i)); vm.strokeEnd() }
             Mode.ShapeDraw -> if (!cancelled) { val d = toDoc(ex, ey); vm.shapeUp(d.x, d.y, 28 * density / scale()) }
+            Mode.CloneSource -> if (!cancelled) { val d = toDoc(ex, ey); vm.setCloneSource(d.x, d.y); performHapticFeedback(HapticFeedbackConstants.CONFIRM) }
             Mode.Gesture -> if (quick && !cancelled) when {
                 maxPointers == 2 -> { vm.undo(); performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) }
                 maxPointers == 3 -> { vm.redo(); performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) }

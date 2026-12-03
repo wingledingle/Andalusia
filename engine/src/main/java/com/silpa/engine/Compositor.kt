@@ -79,6 +79,83 @@ class Compositor(private val doc: Document, private val selection: Selection) {
         return out
     }
 
+    private val scratchBase = newTile()
+    private val scratchG = newTile()
+    private val scratchM = newTile()
+    private val scratchMaskLive = newTile()
+    private val dstOut = Paint().apply { blendMode = BlendMode.DST_OUT }
+    private val dstIn = Paint().apply { blendMode = BlendMode.DST_IN }
+
+    /** Mask tile for [l], including a mask stroke in progress. */
+    private fun maskTile(l: Layer, k: Long): Bitmap? {
+        val m = l.mask ?: return null
+        val base = m.tiles[k]
+        val s = stroke
+        if (s == null || s.layer !== m) return base
+        val st = s.tiles[k] ?: return base
+        scratchMaskLive.eraseColor(Color.TRANSPARENT)
+        val c = Canvas(scratchMaskLive)
+        if (base != null) c.drawBitmap(base, 0f, 0f, null)
+        paint.alpha = (s.opacity * 255).toInt(); paint.blendMode = if (s.mode == BrushMode.Erase) BlendMode.DST_OUT else BlendMode.SRC_OVER
+        c.drawBitmap(st, 0f, 0f, paint); paint.alpha = 255; paint.blendMode = BlendMode.SRC_OVER
+        return scratchMaskLive
+    }
+
+    /** Layer pixels for a tile with live stroke and mask applied. */
+    private fun content(l: Layer, k: Long): Bitmap? {
+        val t = layerTile(l, k) ?: return null
+        val m = maskTile(l, k) ?: return t
+        scratchM.eraseColor(Color.TRANSPARENT)
+        Canvas(scratchM).apply { drawBitmap(t, 0f, 0f, null); drawBitmap(m, 0f, 0f, dstOut) }
+        return scratchM
+    }
+
+    private fun draw(target: Bitmap, src: Bitmap, blend: SilpaBlend, opacity: Float) {
+        val mode = blend.mode
+        if (mode != null) {
+            paint.alpha = (opacity * 255).toInt(); paint.blendMode = mode
+            Canvas(target).drawBitmap(src, 0f, 0f, paint)
+            paint.alpha = 255; paint.blendMode = BlendMode.SRC_OVER
+        } else Blends.draw(target, src, blend, opacity)
+    }
+
+    /** Composites layers [range] (bottom → top) onto [target], handling clipping and adjustment layers. */
+    private fun composeRange(target: Bitmap, k: Long, range: List<Int>) {
+        val layers = doc.layers
+        var idx = 0
+        while (idx < range.size) {
+            val base = layers[range[idx]]
+            if (base.isAdjustment) {
+                if (base.visible) base.adjust?.let { Adjust.applyToTile(target, it, base.opacity, maskTile(base, k)) }
+                idx++; continue
+            }
+            if (base.isGroup) { idx++; continue }
+            var j = idx + 1
+            while (j < range.size && layers[range[j]].clipping && !layers[range[j]].isGroup) j++
+            if (base.visible) {
+                val bt = content(base, k)
+                if (bt != null) {
+                    if (j > idx + 1) {
+                        scratchBase.eraseColor(Color.TRANSPARENT); Canvas(scratchBase).drawBitmap(bt, 0f, 0f, null)
+                        scratchA.eraseColor(Color.TRANSPARENT); Canvas(scratchA).drawBitmap(scratchBase, 0f, 0f, null)
+                        for (ci in idx + 1 until j) {
+                            val cl = layers[range[ci]]; if (!cl.visible) continue
+                            if (cl.isAdjustment) { cl.adjust?.let { Adjust.applyToTile(scratchA, it, cl.opacity, maskTile(cl, k)) }; continue }
+                            val ct = content(cl, k) ?: continue
+                            if (cl.blend == SilpaBlend.Normal) {
+                                paint.alpha = (cl.opacity * 255).toInt(); paint.blendMode = BlendMode.SRC_ATOP
+                                Canvas(scratchA).drawBitmap(ct, 0f, 0f, paint); paint.alpha = 255; paint.blendMode = BlendMode.SRC_OVER
+                            } else draw(scratchA, ct, cl.blend, cl.opacity)
+                        }
+                        Canvas(scratchA).drawBitmap(scratchBase, 0f, 0f, dstIn)
+                        draw(target, scratchA, base.blend, base.opacity)
+                    } else draw(target, bt, base.blend, base.opacity)
+                }
+            }
+            idx = j
+        }
+    }
+
     /** Composes one tile. [paper] false gives a transparent background (PNG export). */
     fun compose(k: Long, out: Bitmap, paper: Boolean) {
         out.eraseColor(if (paper && doc.paperVisible) doc.paperColor else Color.TRANSPARENT)
@@ -92,43 +169,33 @@ class Compositor(private val doc: Document, private val selection: Selection) {
                 if (before >= 0) drawTinted(c, layers[before], k, 0xFFE0405A.toInt(), a)
                 if (after <= layers.lastIndex) drawTinted(c, layers[after], k, 0xFF3FB27F.toInt(), a)
             }
-            layers.getOrNull(f)?.let { l -> layerTile(l, k)?.let { drawLayer(c, it, l) } }
+            layers.getOrNull(f)?.takeIf { it.isRaster }?.let { l -> content(l, k)?.let { draw(out, it, l.blend, l.opacity) } }
             return
         }
+        // Walk bottom → top. Runs of ungrouped layers composite straight onto the tile; a folder's
+        // layers composite into their own buffer first, then land with the folder's opacity/blend/mask.
         var i = 0
+        val run = ArrayList<Int>()
         while (i < layers.size) {
-            val base = layers[i]
-            var j = i + 1
-            while (j < layers.size && layers[j].clipping) j++
-            if (base.visible) {
-                val bt = layerTile(base, k)
-                if (bt != null) {
-                    if (j > i + 1) {
-                        scratchA.eraseColor(Color.TRANSPARENT)
-                        val g = Canvas(scratchA)
-                        g.drawBitmap(bt, 0f, 0f, null)
-                        for (ci in i + 1 until j) {
-                            val cl = layers[ci]; if (!cl.visible) continue
-                            val ct = layerTile(cl, k) ?: continue
-                            paint.alpha = (cl.opacity * 255).toInt()
-                            paint.blendMode = if (cl.blend == SilpaBlend.Normal) BlendMode.SRC_ATOP else cl.blend.mode
-                            g.drawBitmap(ct, 0f, 0f, paint)
-                        }
-                        paint.alpha = 255; paint.blendMode = BlendMode.DST_IN
-                        g.drawBitmap(bt, 0f, 0f, paint)
-                        paint.blendMode = BlendMode.SRC_OVER
-                        drawLayer(c, scratchA, base)
-                    } else drawLayer(c, bt, base)
-                }
+            val l = layers[i]
+            val g = l.groupId
+            if (g == null) {
+                if (!l.isGroup) run += i
+                i++; continue
+            }
+            if (run.isNotEmpty()) { composeRange(out, k, run); run.clear() }
+            var j = i
+            while (j < layers.size && layers[j].groupId == g) j++
+            val header = layers.firstOrNull { it.id == g }
+            if (header != null && header.visible) {
+                scratchG.eraseColor(Color.TRANSPARENT)
+                composeRange(scratchG, k, (i until j).toList())
+                maskTile(header, k)?.let { Canvas(scratchG).drawBitmap(it, 0f, 0f, dstOut) }
+                draw(out, scratchG, header.blend, header.opacity)
             }
             i = j
         }
-    }
-
-    private fun drawLayer(c: Canvas, b: Bitmap, l: Layer) {
-        paint.alpha = (l.opacity * 255).toInt(); paint.blendMode = l.blend.mode
-        c.drawBitmap(b, 0f, 0f, paint)
-        paint.alpha = 255; paint.blendMode = BlendMode.SRC_OVER
+        if (run.isNotEmpty()) composeRange(out, k, run)
     }
 
     private fun drawTinted(c: Canvas, l: Layer, k: Long, color: Int, alpha: Float) {

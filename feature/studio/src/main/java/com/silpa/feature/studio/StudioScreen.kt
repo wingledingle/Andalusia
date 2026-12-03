@@ -76,6 +76,7 @@ import compose.icons.tablericons.ArrowForwardUp
 import compose.icons.tablericons.ArrowLeft
 import compose.icons.tablericons.ArrowsMaximize
 import compose.icons.tablericons.Brush
+import compose.icons.tablericons.Copy
 import compose.icons.tablericons.Bucket
 import compose.icons.tablericons.ColorPicker
 import compose.icons.tablericons.Eraser
@@ -110,6 +111,7 @@ fun Tool.icon() = when (this) {
     Tool.Transform -> TablerIcons.ArrowsMaximize
     Tool.Fill -> TablerIcons.Bucket
     Tool.Eyedropper -> TablerIcons.ColorPicker
+    Tool.Clone -> TablerIcons.Copy
 }
 
 /**
@@ -260,7 +262,7 @@ fun ToolRail(vm: StudioViewModel, vertical: Boolean, available: Dp = 1000.dp) {
     val gap = if (available < 400.dp) 3.dp else 6.dp
     val key = ((available - 12.dp - gap * (n - 1)) / n).coerceIn(40.dp, 48.dp)
     SkeuoRail(vertical = vertical, gap = gap, padding = if (available < 400.dp) 4.dp else 6.dp) {
-        Tool.entries.forEach { t ->
+        Tool.entries.filter { it != Tool.Clone }.forEach { t ->
             SkeuoToolKey(
                 icon = t.icon(), label = t.label, selected = vm.tool == t, caption = t.short, size = if (vertical) 48.dp else key,
                 onClick = {
@@ -297,7 +299,7 @@ fun sliderToSize(v: Float) = (0.5f * Math.pow(2000.0, v.toDouble())).toFloat()
 
 @Composable
 private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
-    val show = vm.tool in listOf(Tool.Select, Tool.Transform, Tool.Fill, Tool.Brush, Tool.Eraser)
+    val show = vm.tool in listOf(Tool.Select, Tool.Transform, Tool.Fill, Tool.Brush, Tool.Eraser, Tool.Clone) || vm.editingMask
     if (!show) return
     Surface(
         shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f), shadowElevation = 8.dp,
@@ -305,7 +307,17 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (vm.editingMask) {
+                    TextButton({ vm.editingMask = false }) { Text("Done") }
+                    Text("Mask: paint hides, erase reveals", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Divider()
+                }
                 when (vm.tool) {
+                    Tool.Clone -> {
+                        FilterChip(vm.pickingCloneSource, { vm.pickingCloneSource = !vm.pickingCloneSource }, { Text(if (vm.cloneSource == null) "Tap to set source" else "Change source") })
+                        Text(if (vm.pickingCloneSource || vm.cloneSource == null) "Tap the spot to copy from" else "Paint to copy", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton({ vm.selectTool(Tool.Brush) }) { Text("Done") }
+                    }
                     Tool.Brush, Tool.Eraser -> if (!vm.shapesOpen && vm.drawMode == DrawMode.Freehand) {
                         FilterChip(false, { vm.shapesOpen = true }, { Text("Lines & shapes") }, leadingIcon = { Icon(TablerIcons.Line, null, Modifier.size(16.dp)) })
                     } else {
@@ -330,6 +342,16 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
                         SelectOp.entries.forEach { o -> FilterChip(vm.selectOp == o, { vm.selectOp = o }, { Text(o.name) }) }
                         Divider()
                         TextButton(vm::selectAll) { Text("All") }
+                        var feather by remember { mutableStateOf(false) }
+                        TextButton({ feather = true }, enabled = vm.selection.active) { Text("Feather") }
+                        if (feather) {
+                            var r by remember { mutableStateOf(12f) }
+                            androidx.compose.material3.AlertDialog({ feather = false }, title = { Text("Feather selection") }, text = {
+                                Column { Text("Softens the edge by ${r.roundToInt()} px"); Slider(r, { r = it }, valueRange = 1f..150f) }
+                            }, confirmButton = { TextButton({ feather = false; vm.featherSelection(r) }) { Text("Feather") } }, dismissButton = { TextButton({ feather = false }) { Text("Cancel") } })
+                        }
+                        TextButton(vm::copySelectionToClipboard) { Text("Copy") }
+                        TextButton(vm::paste, enabled = StudioClipboard.bitmap != null) { Text("Paste") }
                         TextButton(vm::invertSelection) { Text("Invert") }
                         TextButton(vm::deselect) { Text("Deselect") }
                         TextButton({ vm.copyToNewLayer(false) }) { Text("Copy → layer") }

@@ -20,10 +20,11 @@ object Psd {
 
         val layerInfo = ByteArrayOutputStream(); val li = DataOutputStream(layerInfo)
         val channelData = ByteArrayOutputStream()
-        val layers = doc.layers
+        // Paint layers only: masks are baked in; folders and adjustment layers aren't exported as such.
+        val layers = doc.layers.filter { it.isRaster }
         li.writeShort(layers.size)
         for (l in layers) {
-            val px = IntArray(w * h); l.toBitmap().apply { getPixels(px, 0, w, 0, 0, w, h); recycle() }
+            val px = IntArray(w * h); l.maskedBitmap().apply { getPixels(px, 0, w, 0, 0, w, h); recycle() }
             val chans = listOf(-1 to { c: Int -> c ushr 24 }, 0 to { c: Int -> (c shr 16) and 255 }, 1 to { c: Int -> (c shr 8) and 255 }, 2 to { c: Int -> c and 255 })
             val encoded = chans.map { (id, f) -> id to rleChannel(px, w, h, f) }
             li.writeInt(0); li.writeInt(0); li.writeInt(h); li.writeInt(w)

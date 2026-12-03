@@ -151,18 +151,37 @@ object Ops {
 
     // ---------- Merge / flatten ----------
 
+    /** Merges a layer into the one below (masks, adjustments and software blends are baked in). */
     fun mergeDown(doc: Document, index: Int): Edit? {
         if (index <= 0) return null
         val upper = doc.layers[index]; val lower = doc.layers[index - 1]
+        if (upper.isGroup || lower.isGroup || !lower.isRaster) return null
         val before = doc.snapshot()
         val tb = HashMap<Long, Bitmap?>(); val ta = HashMap<Long, Bitmap?>()
-        val p = Paint().apply { alpha = (upper.opacity * 255).toInt(); blendMode = if (upper.clipping) BlendMode.SRC_ATOP else upper.blend.mode }
-        for ((k, ut) in upper.tiles) {
-            if (!upper.visible) break
-            val old = lower.tiles[k]
-            val n = old?.copy(Bitmap.Config.ARGB_8888, true) ?: newTile()
-            Canvas(n).drawBitmap(ut, 0f, 0f, p)
-            tb[k] = old; ta[k] = n; lower.set(k, n)
+        if (upper.visible) {
+            if (upper.isAdjustment) {
+                val spec = upper.adjust
+                if (spec != null) for ((k, old) in lower.tiles.toMap()) {
+                    val n = old.copy(Bitmap.Config.ARGB_8888, true)
+                    Adjust.applyToTile(n, spec, upper.opacity, upper.mask?.tiles?.get(k))
+                    tb[k] = old; ta[k] = n; lower.set(k, n)
+                }
+            } else {
+                val dstOut = Paint().apply { blendMode = BlendMode.DST_OUT }
+                for ((k, ut0) in upper.tiles) {
+                    val ut = upper.mask?.tiles?.get(k)?.let { m -> ut0.copy(Bitmap.Config.ARGB_8888, true).also { Canvas(it).drawBitmap(m, 0f, 0f, dstOut) } } ?: ut0
+                    val old = lower.tiles[k]
+                    if (old == null && upper.clipping) continue
+                    val n = old?.copy(Bitmap.Config.ARGB_8888, true) ?: newTile()
+                    val mode = upper.blend.mode
+                    when {
+                        upper.clipping && upper.blend == SilpaBlend.Normal -> Canvas(n).drawBitmap(ut, 0f, 0f, Paint().apply { alpha = (upper.opacity * 255).toInt(); blendMode = BlendMode.SRC_ATOP })
+                        mode != null -> Canvas(n).drawBitmap(ut, 0f, 0f, Paint().apply { alpha = (upper.opacity * 255).toInt(); blendMode = mode })
+                        else -> Blends.draw(n, ut, upper.blend, upper.opacity)
+                    }
+                    tb[k] = old; ta[k] = n; lower.set(k, n)
+                }
+            }
         }
         doc.layers.removeAt(index); doc.activeIndex = index - 1; doc.structureChanged()
         val te = TileEdit("Merge", lower, tb, ta)
@@ -183,10 +202,18 @@ object Ops {
             val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val c = Canvas(full)
             for ((k, t) in l.tiles) c.drawBitmap(t, (keyX(k) * TILE + dx).toFloat(), (keyY(k) * TILE + dy).toFloat(), null)
-            val nl = nd.newLayer(l.name); nl.props = l.props
+            val nl = nd.newLayer(l.name); nl.props = l.props.copy(mask = null)
             nl.tiles.putAll(splitIntoTiles(full, w, h)); full.recycle()
+            l.mask?.let { m ->
+                val mf = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); val mc = Canvas(mf)
+                for ((k, t) in m.tiles) mc.drawBitmap(t, (keyX(k) * TILE + dx).toFloat(), (keyY(k) * TILE + dy).toFloat(), null)
+                nl.mask = nd.newMask(nl).also { it.tiles.putAll(splitIntoTiles(mf, w, h)) }; mf.recycle()
+            }
             nd.layers += nl
         }
+        // New ids: re-point folder membership at the new folder ids.
+        val ids = doc.layers.map { it.id }.zip(nd.layers.map { it.id }).toMap()
+        nd.layers.forEach { l -> l.groupId = l.groupId?.let { ids[it] } }
         nd.activeIndex = doc.activeIndex.coerceIn(0, nd.layers.lastIndex)
         nd.currentFrame = doc.currentFrame
         return nd
@@ -416,6 +443,9 @@ enum class FilterKind(val label: String, val params: List<Pair<String, ClosedFlo
     Halftone("Halftone", listOf("Cell" to 4f..60f), listOf(12f)),
     HueSaturation("Hue / Saturation / Lightness", listOf("Hue" to -180f..180f, "Saturation" to -1f..1f, "Lightness" to -1f..1f), listOf(0f, 0f, 0f)),
     BrightnessContrast("Brightness / Contrast", listOf("Brightness" to -1f..1f, "Contrast" to -1f..1f), listOf(0f, 0f)),
+    Curves("Curves", listOf("Shadows" to 0f..1f, "Midtones" to 0f..1f, "Highlights" to 0f..1f), listOf(0.25f, 0.5f, 0.75f)),
+    Levels("Levels", listOf("Input black" to 0f..254f, "Input white" to 1f..255f, "Gamma" to 0.2f..3f, "Output black" to 0f..255f, "Output white" to 0f..255f), listOf(0f, 255f, 1f, 0f, 255f)),
+    ColorBalance("Color Balance", listOf("Cyan ↔ Red" to -1f..1f, "Magenta ↔ Green" to -1f..1f, "Yellow ↔ Blue" to -1f..1f), listOf(0f, 0f, 0f)),
     Invert("Invert", emptyList(), emptyList()),
     Desaturate("Desaturate", emptyList(), emptyList()),
     Sepia("Sepia", emptyList(), emptyList()),
@@ -441,6 +471,11 @@ object Filters {
             FilterKind.Invert -> colorMatrix(src, ColorMatrix(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f)))
             FilterKind.Desaturate -> colorMatrix(src, ColorMatrix().apply { setSaturation(0f) })
             FilterKind.Sepia -> colorMatrix(src, ColorMatrix(floatArrayOf(.393f, .769f, .189f, 0f, 0f, .349f, .686f, .168f, 0f, 0f, .272f, .534f, .131f, 0f, 0f, 0f, 0f, 0f, 1f, 0f)))
+            FilterKind.Curves, FilterKind.Levels, FilterKind.ColorBalance -> {
+                val px = IntArray(w * h); src.getPixels(px, 0, w, 0, 0, w, h)
+                Adjust.pixels(px, AdjustSpec(kind, v, c1, c2))
+                Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+            }
             else -> {
                 val px = IntArray(w * h); src.getPixels(px, 0, w, 0, 0, w, h)
                 val out = when (kind) {

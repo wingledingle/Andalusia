@@ -15,7 +15,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 enum class TipShape { Round, Square, Chalk, Charcoal, Pencil, Splatter, Bristle, Flat, Star, Leaf, Cloud, Dots, Hatch, Image, Hair, Sparkle, Heart, Triangle, Speckle, Rake, Rock, Scale }
-enum class BrushMode { Paint, Smudge, Erase }
+enum class BrushMode { Paint, Smudge, Erase, Clone }
 
 /** Canvas-anchored tone patterns (manga screentone, hatching), applied through the brush like paper grain. */
 enum class TonePattern { Dots, FineDots, Lines, Cross, DiagonalLines }

@@ -22,6 +22,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.silpa.engine.Abr
+import com.silpa.engine.AdjustSpec
+import com.silpa.engine.LayerKind
+import com.silpa.engine.TextSpec
 import com.silpa.engine.AnimationSettings
 import com.silpa.engine.BrushLibrary
 import com.silpa.engine.BrushMode
@@ -65,7 +68,14 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-enum class Tool(val label: String, val short: String) { Brush("Brush", "Brush"), Smudge("Smudge", "Smudge"), Eraser("Eraser", "Erase"), Select("Select", "Select"), Transform("Transform", "Move"), Fill("Fill", "Fill"), Eyedropper("Eyedropper", "Pick") }
+enum class Tool(val label: String, val short: String) { Brush("Brush", "Brush"), Smudge("Smudge", "Smudge"), Eraser("Eraser", "Erase"), Select("Select", "Select"), Transform("Transform", "Move"), Fill("Fill", "Fill"), Eyedropper("Eyedropper", "Pick"), Clone("Clone stamp", "Clone") }
+
+/** Clipboard shared across artworks (kept in memory and in the cache folder). */
+object StudioClipboard {
+    var bitmap: Bitmap? = null
+    var x = 0; var y = 0
+    fun file(ctx: android.content.Context) = File(ctx.cacheDir, "clipboard.png")
+}
 enum class SelectShape(val label: String) { Lasso("Lasso"), Rect("Rectangle"), Ellipse("Ellipse"), Wand("Magic wand") }
 enum class FillMode(val label: String) { Flood("Bucket"), Linear("Linear gradient"), Radial("Radial gradient") }
 enum class TransformMode(val label: String) { Uniform("Uniform"), Free("Free"), Distort("Distort") }
@@ -126,7 +136,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         Tool.Brush to BrushLibrary.byId("Inking/Studio Pen")!!,
         Tool.Smudge to BrushLibrary.byId("Smudge/Finger")!!,
         Tool.Eraser to BrushLibrary.byId("Erasers/Hard Eraser")!!,
+        Tool.Clone to BrushLibrary.byId("Painting/Soft Round")!!.copy(mode = BrushMode.Clone, opacityPressure = false, size = 60f),
     )
+    /** Painting goes to the active layer's mask instead of its pixels. */
+    var editingMask by mutableStateOf(false)
+    var cloneSource by mutableStateOf<PointF?>(null)
+    var pickingCloneSource by mutableStateOf(false)
+    private var cloneOffset: PointF? = null
     val customBrushes = mutableStateListOf<BrushSettings>()
     var color by mutableIntStateOf(prefs.getInt("color", 0xFF1F3FD1.toInt()))
     /** Second colour: gradients run from [color] to this; the gradient map uses both. */
@@ -177,11 +193,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private var timelapseCount = 0
     private var lastTimelapse = 0L
 
-    val brush: BrushSettings get() = toolBrush[if (tool == Tool.Smudge || tool == Tool.Eraser) tool else Tool.Brush]!!
+    private val brushTools = setOf(Tool.Smudge, Tool.Eraser, Tool.Clone)
+    val brush: BrushSettings get() = toolBrush[if (tool in brushTools) tool else Tool.Brush]!!
 
     init {
         history.onChanged = { canUndo = history.canUndo; canRedo = history.canRedo }
         runCatching { ObjectInputStream(brushFile.inputStream()).use { @Suppress("UNCHECKED_CAST") (it.readObject() as Map<Tool, BrushSettings>).forEach { (k, v) -> toolBrush[k] = v } } }
+        runCatching { if (StudioClipboard.bitmap == null) StudioClipboard.bitmap = BitmapFactory.decodeFile(StudioClipboard.file(app).path) }
         runCatching { ObjectInputStream(customFile.inputStream()).use { @Suppress("UNCHECKED_CAST") customBrushes.addAll(it.readObject() as List<BrushSettings>) } }
         prefs.getString("recent", null)?.split(',')?.mapNotNull { it.toIntOrNull() }?.let { recentColors.addAll(it) }
     }
@@ -280,12 +298,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val brushSizes = HashMap<String, Pair<Float, Float>>()
 
     fun useBrushForCurrentTool(picked: BrushSettings) {
-        val t = if (tool == Tool.Smudge || tool == Tool.Eraser) tool else Tool.Brush
+        val t = if (tool in brushTools) tool else Tool.Brush
         toolBrush[t]?.let { cur -> brushSizes[cur.id] = cur.size to cur.opacity }
         val b = brushSizes[picked.id]?.let { (sz, op) -> picked.copy(size = sz, opacity = op) } ?: picked
         toolBrush[t] = when (t) {
             Tool.Smudge -> b.copy(mode = BrushMode.Smudge)
             Tool.Eraser -> b.copy(mode = BrushMode.Erase)
+            Tool.Clone -> b.copy(mode = BrushMode.Clone)
             else -> if (b.mode == BrushMode.Paint) b else b.copy(mode = BrushMode.Paint)
         }
         if (tool !in listOf(Tool.Brush, Tool.Smudge, Tool.Eraser)) tool = Tool.Brush
@@ -293,7 +312,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateBrush(f: (BrushSettings) -> BrushSettings) {
-        val t = if (tool == Tool.Smudge || tool == Tool.Eraser) tool else Tool.Brush
+        val t = if (tool in brushTools) tool else Tool.Brush
         toolBrush[t] = f(toolBrush[t]!!)
     }
 
@@ -374,11 +393,31 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         return StrokePoint(s.x + dir.x * t, s.y + dir.y * t, p.pressure, p.tilt, p.time)
     }
 
+    /** The layer (or mask) strokes paint into, or null with a message explaining why not. */
+    private fun paintTarget(): Layer? {
+        val d = doc ?: return null
+        val l = d.active
+        if (editingMask && l.mask != null) return l.mask
+        when {
+            l.isGroup -> { toast = "That's a folder. Pick a layer inside it to paint."; return null }
+            l.isAdjustment -> { toast = "Adjustment layers have no pixels. Paint on its mask, or pick another layer."; return null }
+            l.text != null -> { toast = "“${l.name}” is a text layer. Rasterize it (layer options) to paint on it."; return null }
+            l.locked -> { toast = "“${l.name}” is locked"; return null }
+            !l.visible -> { toast = "“${l.name}” is hidden — show it to draw"; return null }
+        }
+        return l
+    }
+
+    fun setCloneSource(x: Float, y: Float) { cloneSource = PointF(x, y); cloneOffset = null; pickingCloneSource = false; toast = "Clone source set. Paint to copy from it." }
+
     fun strokeBegin(p: StrokePoint, eraserTip: Boolean): Boolean {
         val d = doc ?: return false
-        val l = d.active
-        if (l.locked) { toast = "“${l.name}” is locked"; return false }
-        if (!l.visible) { toast = "“${l.name}” is hidden — show it to draw"; return false }
+        val l = paintTarget() ?: return false
+        if (tool == Tool.Clone && !eraserTip) {
+            val src = cloneSource ?: run { pickingCloneSource = true; toast = "Tap where to copy from first"; return false }
+            val off = cloneOffset ?: PointF(src.x - p.x, src.y - p.y).also { cloneOffset = it }
+            strokes.cloneDx = off.x; strokes.cloneDy = off.y
+        }
         val b = when { eraserTip -> toolBrush[Tool.Eraser]!!; else -> brush }
         strokeStart = PointF(p.x, p.y); lockedDir = null
         strokes.begin(l, b, color, symmetry, b.smoothing, p)
@@ -387,10 +426,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun strokeMove(p: StrokePoint) { if (strokes.isActive) { strokes.add(constrain(p)); invalidateView() } }
     fun strokeHold(): Boolean = strokes.isActive && strokes.snapToShape().also { if (it) invalidateView() }
+    /** Where the clone stamp is currently sampling from (for the on-canvas crosshair). */
+    fun cloneSampleAt(x: Float, y: Float): PointF? = cloneOffset?.let { PointF(x + it.x, y + it.y) } ?: cloneSource
+
     fun strokeEnd() {
         if (!strokes.isActive) return
         val e = strokes.end()
-        if (e != null && brush.mode == BrushMode.Paint) rememberColor(color)
+        if (e != null && brush.mode == BrushMode.Paint && !editingMask) rememberColor(color)
         commit(e); strokeStart = null
     }
     fun strokeCancel() { strokes.cancel(); strokeStart = null; invalidateView() }
@@ -434,9 +476,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun ensureShapeStarted(): Boolean {
         if (strokes.isActive) return true
-        val d = doc ?: return false; val l = d.active
-        if (l.locked) { toast = "“${l.name}” is locked"; return false }
-        if (!l.visible) { toast = "“${l.name}” is hidden — show it to draw"; return false }
+        val l = paintTarget() ?: return false
         strokes.beginShape(l, if (tool == Tool.Eraser) toolBrush[Tool.Eraser]!! else toolBrush[Tool.Brush]!!, color, symmetry)
         return true
     }
@@ -526,8 +566,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val tooBig = "This canvas is too large for that on this device. Try a smaller canvas or close other apps."
 
     fun fill(x: Float, y: Float) {
-        val d = doc ?: return; val l = d.active
-        if (l.locked) { toast = "“${l.name}” is locked"; return }
+        val d = doc ?: return
+        val l = paintTarget() ?: return
         if (x < 0 || y < 0 || x >= d.width || y >= d.height) return
         busy = "Filling…"
         val tol = fillTolerance.toInt(); val c = color
@@ -546,8 +586,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun gradient(x0: Float, y0: Float, x1: Float, y1: Float) {
-        val d = doc ?: return; val l = d.active
-        if (l.locked) return
+        val d = doc ?: return
+        val l = paintTarget() ?: return
         val end = if (gradientToTransparent) color and 0x00FFFFFF else secondaryColor
         commit(Ops.gradient(l, d, selection, x0, y0, x1, y1, color, end, fillMode == FillMode.Radial))
     }
@@ -619,6 +659,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val d = doc ?: return false
         if (floating != null) return true
         val l = d.active
+        if (!l.isRaster) { toast = "Pick a paint layer to move (folders and adjustments can't be transformed)"; return false }
         if (l.locked) { toast = "“${l.name}” is locked"; return false }
         val f = runCatching { Ops.lift(l, selection, d) }.getOrElse { toast = if (it is OutOfMemoryError) tooBig else "Couldn't start transform"; return false }
             ?: run { toast = "Nothing to transform on this layer"; return false }
@@ -671,7 +712,15 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun commitTransform() {
         val d = doc ?: return; val f = floating ?: return
         val target = compositor.liftedLayer ?: d.active
-        val e = Ops.commitTransform(target, f, transformMatrix(), d)
+        val m = transformMatrix()
+        val e = Ops.commitTransform(target, f, m, d)
+        // Text stays editable if it was only moved; scaling/rotating turns it into pixels.
+        target.text?.let { spec ->
+            val v = FloatArray(9); m.getValues(v)
+            val sx = v[0]; val sy = v[4]; val kx = v[1]; val ky = v[3]
+            val pureMove = kotlin.math.abs(kx) < 1e-3f && kotlin.math.abs(ky) < 1e-3f && kotlin.math.abs(sx - 1f) < 1e-3f && kotlin.math.abs(sy - 1f) < 1e-3f && v[6] == 0f && v[7] == 0f
+            target.text = if (pureMove) spec.copy(x = spec.x + (v[2] - f.origin.left), y = spec.y + (v[5] - f.origin.top)) else null.also { toast = "Text was scaled or rotated, so it's now pixels" }
+        }
         compositor.liftedLayer = null; compositor.liftedTiles = emptyMap(); compositor.invalidateAll()
         floating = null
         if (selection.active) { val before = selection.snapshot(); selection.clear(); commit(com.silpa.engine.CompoundEdit("Transform", listOf(e, SelectionEdit(selection, before, selection.snapshot())))) }
@@ -691,23 +740,188 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         commit(StructureEdit(label, d, before, d.snapshot()))
     }
 
+    // ---- Folders ----
+
+    /** New folder containing the active layer. */
+    fun addFolder() {
+        val d = doc ?: return; val l = d.active
+        if (l.isGroup || l.groupId != null) { toast = "Folders can't go inside folders"; return }
+        structure("New folder") { doc ->
+            val f = doc.newLayer("Folder").also { it.kind = LayerKind.Group }
+            l.groupId = f.id
+            doc.layers.add(doc.activeIndex + 1, f)
+        }
+    }
+
+    /** Puts the layer below into the same folder as layer [i] (or makes a folder of the two). */
+    fun groupWithBelow(i: Int) {
+        val d = doc ?: return
+        if (i <= 0) return
+        val a = d.layers[i]; val b = d.layers[i - 1]
+        if (a.isGroup || b.isGroup) return
+        structure("Group layers") { doc ->
+            val g = a.groupId ?: doc.newLayer("Folder").also { it.kind = LayerKind.Group; doc.layers.add(i + 1, it) }.id
+            a.groupId = g; b.groupId = g
+        }
+    }
+
+    fun ungroup(i: Int) {
+        val d = doc ?: return; val h = d.layers.getOrNull(i)?.takeIf { it.isGroup } ?: return
+        structure("Ungroup") { doc -> doc.layers.forEach { if (it.groupId == h.id) it.groupId = null }; doc.layers.remove(h); doc.activeIndex = (i - 1).coerceAtLeast(0) }
+    }
+
+    fun removeFromFolder(i: Int) {
+        val d = doc ?: return; val l = d.layers.getOrNull(i) ?: return
+        val hi = d.groupHeader(l); if (hi < 0) return
+        structure("Remove from folder") { doc -> doc.layers.removeAt(i); l.groupId = null; doc.layers.add(hi, l); doc.activeIndex = hi }
+    }
+
+    fun toggleCollapsed(i: Int) { val d = doc ?: return; val l = d.layers[i]; l.collapsed = !l.collapsed; d.structureChanged() }
+
+    /** Merges a folder's layers (with its opacity/blend/mask) into one paint layer. */
+    fun flattenFolder(i: Int) {
+        val d = doc ?: return; val h = d.layers.getOrNull(i)?.takeIf { it.isGroup } ?: return
+        val snap = Ops.snapshot(d).also { sd -> sd.layers.retainAll { it.id == h.id || it.groupId == h.id }; sd.paperVisible = false }
+        val full = Compositor(snap, Selection(d.width, d.height)).renderFull(paper = false)
+        structure("Flatten folder") { doc ->
+            val idx = doc.layers.indexOf(h)
+            val nl = doc.newLayer(h.name); nl.tiles.putAll(com.silpa.engine.splitIntoTiles(full, doc.width, doc.height))
+            doc.layers.removeAll { it.groupId == h.id || it === h }
+            val at = (idx - d.children(h).size).coerceIn(0, doc.layers.size)
+            doc.layers.add(at, nl); doc.activeIndex = at
+        }
+        full.recycle()
+    }
+
+    // ---- Masks ----
+
+    fun addMask(i: Int) { structure("Add mask") { doc -> val l = doc.layers[i]; if (l.mask == null) l.mask = doc.newMask(l) }; editingMask = true; doc?.activeIndex = i }
+    fun deleteMask(i: Int) { structure("Delete mask") { it.layers[i].mask = null }; editingMask = false }
+    fun invertMask(i: Int) {
+        val d = doc ?: return; val m = d.layers[i].mask ?: return
+        val before = HashMap<Long, Bitmap?>(); val after = HashMap<Long, Bitmap?>()
+        val out = Paint().apply { blendMode = BlendMode.DST_OUT }
+        for (k in d.allTileKeys()) {
+            val old = m.tiles[k]
+            val n = com.silpa.engine.newTile().apply { eraseColor(Color.BLACK) }
+            if (old != null) android.graphics.Canvas(n).drawBitmap(old, 0f, 0f, out)
+            before[k] = old; after[k] = n; m.set(k, n)
+        }
+        commit(com.silpa.engine.TileEdit("Invert mask", m, before, after))
+    }
+    /** Bakes the mask into the layer's pixels and removes it. */
+    fun applyMask(i: Int) {
+        val d = doc ?: return; val l = d.layers[i]; if (l.mask == null || !l.isRaster) return
+        val baked = l.maskedBitmap()
+        val te = Ops.replaceContent("Apply mask", l, baked, Selection(d.width, d.height), d)
+        val before = d.snapshot(); l.mask = null; d.structureChanged()
+        commit(com.silpa.engine.CompoundEdit("Apply mask", listOfNotNull(te, StructureEdit("Apply mask", d, before, d.snapshot()))))
+        editingMask = false
+    }
+
+    // ---- Adjustment layers ----
+
+    fun addAdjustmentLayer(kind: FilterKind) {
+        structure("Add ${kind.label}") { doc ->
+            val a = doc.newLayer(kind.label).also { it.kind = LayerKind.Adjustment; it.adjust = AdjustSpec(kind, kind.defaults, secondaryColor, color); it.groupId = doc.active.groupId.takeIf { _ -> !doc.active.isGroup } }
+            doc.layers.add(doc.activeIndex + 1, a); doc.activeIndex++
+        }
+    }
+
+    /** Live preview while dragging a slider; [commit] records one undo step when the drag ends. */
+    fun previewAdjust(i: Int, spec: AdjustSpec) { val d = doc ?: return; d.layers[i].adjust = spec; compositor.invalidateAll(); invalidateView(); revision++ }
+    fun commitAdjust(i: Int, from: AdjustSpec, to: AdjustSpec) { val d = doc ?: return; d.layers[i].adjust = from; setLayerProps(i, d.layers[i].props.copy(adjust = to)) }
+
+    // ---- Text ----
+
+    fun updateText(i: Int, spec: TextSpec) {
+        val d = doc ?: return; val l = d.layers[i]
+        val bmp = Ops.renderText(spec.text, spec.size, spec.color, spec.family, spec.bold, spec.italic, Layout.Alignment.entries[spec.align.coerceIn(0, 2)], (d.width * 0.9f).toInt(), if (spec.outline) spec.size / 10f else 0f)
+        val full = Bitmap.createBitmap(d.width, d.height, Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(full).drawBitmap(bmp, spec.x, spec.y, null)
+        val noSel = Selection(d.width, d.height)
+        val te = Ops.replaceContent("Edit text", l, full, noSel, d)
+        val before = d.snapshot(); l.text = spec; l.name = "Text: ${spec.text.take(16)}"; d.structureChanged()
+        commit(com.silpa.engine.CompoundEdit("Edit text", listOfNotNull(te, StructureEdit("Edit text", d, before, d.snapshot()))))
+    }
+
+    fun rasterizeText(i: Int) = structure("Rasterize text") { it.layers[i].text = null }
+
+    // ---- Selection extras & clipboard ----
+
+    fun featherSelection(radius: Float) = selectionChange { selection.feather(radius) }
+
+    fun copySelectionToClipboard() {
+        val d = doc ?: return; val l = d.active
+        if (!l.isRaster) { toast = "Pick a paint layer to copy"; return }
+        val f = runCatching { Ops.lift(l, selection, d) }.getOrNull() ?: run { toast = "Nothing to copy"; return }
+        StudioClipboard.bitmap = f.bitmap; StudioClipboard.x = f.origin.left.toInt(); StudioClipboard.y = f.origin.top.toInt()
+        SaveScope.scope.launch { runCatching { FileOutputStream(StudioClipboard.file(getApplication())).use { f.bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
+        toast = "Copied — paste into any artwork"
+    }
+
+    fun paste() {
+        val d = doc ?: return
+        val b = StudioClipboard.bitmap ?: run { toast = "Clipboard is empty"; return }
+        val fits = StudioClipboard.x + b.width <= d.width && StudioClipboard.y + b.height <= d.height
+        val full = Bitmap.createBitmap(d.width, d.height, Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(full)
+        if (fits) c.drawBitmap(b, StudioClipboard.x.toFloat(), StudioClipboard.y.toFloat(), null)
+        else { val s = minOf(1f, d.width * 0.9f / b.width, d.height * 0.9f / b.height); c.drawBitmap(b, null, RectF((d.width - b.width * s) / 2, (d.height - b.height * s) / 2, (d.width + b.width * s) / 2, (d.height + b.height * s) / 2), Paint(Paint.FILTER_BITMAP_FLAG)) }
+        addLayerWith("Pasted", full = full)
+    }
+
     fun selectLayer(i: Int) { val d = doc ?: return; d.activeIndex = i; if (d.animation.enabled) { d.currentFrame = i; compositor.invalidateAll() }; revision++; invalidateView() }
     fun addLayer() = structure("New layer") { d -> d.layers.add(d.activeIndex + 1, d.newLayer()); d.activeIndex++; if (d.animation.enabled) d.currentFrame = d.activeIndex }
-    fun duplicateLayer(i: Int) = structure("Duplicate layer") { d -> d.layers.add(i + 1, d.attach(d.layers[i].duplicate())); d.activeIndex = i + 1 }
+    fun duplicateLayer(i: Int) = structure("Duplicate layer") { d ->
+        val src = d.layers[i]
+        if (src.isGroup) {
+            val kids = d.children(src).map { d.layers[it] }
+            val nh = d.attach(src.duplicate()); val copies = kids.map { k -> d.attach(k.duplicate(k.name)).also { it.groupId = nh.id } }
+            d.layers.addAll(i + 1, copies + nh); d.activeIndex = i + 1 + copies.size
+        } else { d.layers.add(i + 1, d.attach(src.duplicate())); d.activeIndex = i + 1 }
+    }
     fun deleteLayer(i: Int) {
         val d = doc ?: return
         if (d.layers.size <= 1) { toast = "A drawing needs at least one layer"; return }
-        structure("Delete layer") { it.layers.removeAt(i); it.activeIndex = (i - 1).coerceAtLeast(0); it.currentFrame = it.activeIndex }
+        val target = d.layers[i]
+        if (d.layers.count { it.isRaster && it.groupId != target.id && it !== target } == 0) { toast = "A drawing needs at least one paint layer"; return }
+        structure(if (target.isGroup) "Delete folder" else "Delete layer") { doc ->
+            doc.layers.removeAll { it === target || (target.isGroup && it.groupId == target.id) }
+            doc.activeIndex = (doc.layers.indexOfLast { it.isRaster }).coerceAtLeast(0).coerceAtMost((i - 1).coerceAtLeast(0)); doc.currentFrame = doc.activeIndex
+        }
     }
+    /** Moves a layer (a folder moves with its contents). Dropping a layer among a folder's layers puts it in that folder. */
     fun moveLayer(from: Int, to: Int) {
         val d = doc ?: return
         if (to !in d.layers.indices || from == to) return
-        structure("Move layer") { val l = it.layers.removeAt(from); it.layers.add(to, l); it.activeIndex = to }
+        structure("Move layer") { doc ->
+            val l = doc.layers[from]
+            if (l.isGroup) {
+                val block = doc.layers.filter { it === l || it.groupId == l.id }
+                val firstIdx = doc.layers.indexOf(block.first())
+                doc.layers.removeAll(block.toSet())
+                val target = (to - (from - firstIdx) - (if (to > from) block.size - 1 - (from - firstIdx) else 0)).coerceIn(0, doc.layers.size)
+                // Never drop a folder inside another folder's block.
+                var t = target
+                while (t in 1 until doc.layers.size && doc.layers[t - 1].groupId != null && doc.layers[t - 1].groupId == doc.layers.getOrNull(t)?.groupId) t++
+                doc.layers.addAll(t, block); doc.activeIndex = t + block.size - 1
+            } else {
+                doc.layers.removeAt(from); doc.layers.add(to, l)
+                val above = doc.layers.getOrNull(to + 1)
+                l.groupId = when { above == null -> null; above.isGroup && doc.layers.getOrNull(to - 1)?.groupId == above.id -> above.id; above.isGroup -> null; else -> above.groupId }
+                doc.activeIndex = to
+            }
+        }
     }
     fun setLayerProps(i: Int, p: LayerProps) = structure("Layer settings") { it.layers[i].props = p }
     /** Live (not yet committed) change, e.g. while an opacity slider is being dragged. */
     fun touch() { revision++ }
-    fun mergeDown(i: Int) { val d = doc ?: return; commit(Ops.mergeDown(d, i)) }
+    fun mergeDown(i: Int) {
+        val d = doc ?: return
+        val e = Ops.mergeDown(d, i)
+        if (e == null) toast = if (d.layers.getOrNull(i)?.isGroup == true) "Use “Flatten folder” to merge a folder" else "Can't merge into the layer below" else commit(e)
+    }
     fun clearLayer(i: Int) {
         val d = doc ?: return; val l = d.layers[i]
         val before = HashMap<Long, Bitmap?>(l.tiles); l.tiles.keys.toList().forEach { l.set(it, null) }
@@ -730,6 +944,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun layerThumb(l: Layer, size: Int): Bitmap {
         val d = doc!!
+        if (!l.isRaster) return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         val s = size.toFloat() / maxOf(d.width, d.height)
         val out = Bitmap.createBitmap(maxOf(1, (d.width * s).toInt()), maxOf(1, (d.height * s).toInt()), Bitmap.Config.ARGB_8888)
         val c = android.graphics.Canvas(out); c.scale(s, s)
@@ -763,8 +978,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun filterPreview(kind: FilterKind, v: List<Float>, src: Bitmap): Bitmap = Filters.apply(kind, v, src, secondaryColor, color)
 
     fun applyFilter(kind: FilterKind, v: List<Float>) {
-        val d = doc ?: return; val l = d.active
-        if (l.locked) { toast = "“${l.name}” is locked"; return }
+        val d = doc ?: return
+        val l = paintTarget() ?: return
         busy = "Applying ${kind.label}…"
         viewModelScope.launch {
             kotlinx.coroutines.yield()
@@ -783,9 +998,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun addText(text: String, size: Float, family: String, bold: Boolean, italic: Boolean, align: Layout.Alignment, outline: Boolean) {
         val d = doc ?: return
         val bmp = Ops.renderText(text, size, color, family, bold, italic, align, (d.width * 0.9f).toInt(), if (outline) size / 10f else 0f)
+        val x = (d.width - bmp.width) / 2f; val y = (d.height - bmp.height) / 2f
         val full = Bitmap.createBitmap(d.width, d.height, Bitmap.Config.ARGB_8888)
-        android.graphics.Canvas(full).drawBitmap(bmp, (d.width - bmp.width) / 2f, (d.height - bmp.height) / 2f, null)
+        android.graphics.Canvas(full).drawBitmap(bmp, x, y, null)
         addLayerWith("Text: ${text.take(16)}", full = full, thenTransform = true)
+        d.active.text = TextSpec(text, size, family, bold, italic, align.ordinal, outline, color, x, y)
     }
 
     fun addPanels(layout: String, gutter: Float, border: Float, whiteGutters: Boolean) {

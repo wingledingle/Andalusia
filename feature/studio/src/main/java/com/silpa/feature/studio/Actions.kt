@@ -153,20 +153,23 @@ private fun AddTab(vm: StudioViewModel) {
     ActionRow("Add text", "Type, pick a font, then position it") { text = true }
     ActionRow("Reference window", "Float a live snapshot of this canvas while you work") { vm.referenceImage = vm.compositor.renderPreview(1024) }
     ActionRow("Copy canvas to new layer", "Flattened copy of everything visible") { vm.addLayerWith("Canvas copy", full = vm.compositor.renderFull(paper = false)) }
+    if (StudioClipboard.bitmap != null) ActionRow("Paste", "From the clipboard (works across artworks)") { vm.paste() }
     if (text) TextDialog(vm) { text = false }
 }
 
+/** Adds a text layer, or edits text layer [editIndex] (keeping its position). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TextDialog(vm: StudioViewModel, dismiss: () -> Unit) {
-    var value by remember { mutableStateOf("") }
-    var size by remember { mutableFloatStateOf(((vm.doc?.width ?: 1000) / 12f)) }
-    var family by remember { mutableStateOf("sans-serif") }
-    var bold by remember { mutableStateOf(true) }
-    var italic by remember { mutableStateOf(false) }
-    var outline by remember { mutableStateOf(false) }
-    var align by remember { mutableStateOf(Layout.Alignment.ALIGN_CENTER) }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("Add text") }, text = {
+internal fun TextDialog(vm: StudioViewModel, editIndex: Int? = null, dismiss: () -> Unit) {
+    val spec = editIndex?.let { vm.doc?.layers?.getOrNull(it)?.text }
+    var value by remember { mutableStateOf(spec?.text ?: "") }
+    var size by remember { mutableFloatStateOf(spec?.size ?: ((vm.doc?.width ?: 1000) / 12f)) }
+    var family by remember { mutableStateOf(spec?.family ?: "sans-serif") }
+    var bold by remember { mutableStateOf(spec?.bold ?: true) }
+    var italic by remember { mutableStateOf(spec?.italic ?: false) }
+    var outline by remember { mutableStateOf(spec?.outline ?: false) }
+    var align by remember { mutableStateOf(spec?.let { Layout.Alignment.entries[it.align.coerceIn(0, 2)] } ?: Layout.Alignment.ALIGN_CENTER) }
+    AlertDialog(onDismissRequest = dismiss, title = { Text(if (spec != null) "Edit text" else "Add text") }, text = {
         Column {
             OutlinedTextField(value, { value = it }, label = { Text("Text") }, minLines = 2, modifier = Modifier.fillMaxWidth())
             Labeled("Size", size, 8f..800f) { size = it }
@@ -178,7 +181,13 @@ private fun TextDialog(vm: StudioViewModel, dismiss: () -> Unit) {
                 listOf(Layout.Alignment.ALIGN_NORMAL to "Left", Layout.Alignment.ALIGN_CENTER to "Center", Layout.Alignment.ALIGN_OPPOSITE to "Right").forEach { (a, n) -> FilterChip(align == a, { align = a }, { Text(n) }) }
             }
         }
-    }, confirmButton = { TextButton({ if (value.isNotBlank()) vm.addText(value, size, family, bold, italic, align, outline); dismiss() }) { Text("Add") } },
+    }, confirmButton = { TextButton({
+        if (value.isNotBlank()) {
+            if (spec != null && editIndex != null) vm.updateText(editIndex, spec.copy(text = value, size = size, family = family, bold = bold, italic = italic, align = align.ordinal, outline = outline, color = vm.color))
+            else vm.addText(value, size, family, bold, italic, align, outline)
+        }
+        dismiss()
+    }) { Text(if (spec != null) "Update" else "Add") } },
         dismissButton = { TextButton(dismiss) { Text("Cancel") } })
 }
 
@@ -186,6 +195,8 @@ private fun TextDialog(vm: StudioViewModel, dismiss: () -> Unit) {
 private fun AdjustTab(vm: StudioViewModel) {
     var open by remember { mutableStateOf<FilterKind?>(null) }
     Text("Applies to “${vm.doc?.active?.name}”${if (vm.selection.active) " inside the selection" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    ActionRow("Clone stamp", "Tap where to copy from, then paint to copy it somewhere else") { vm.selectTool(Tool.Clone); vm.pickingCloneSource = true; vm.panel = Panel.None }
+    Text("For changes you can edit later, use Layers → + → Adjustment layer.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
     FilterKind.entries.forEach { k -> ActionRow(k.label) { open = k } }
     open?.let { FilterDialog(vm, it) { open = null } }
 }
@@ -496,14 +507,15 @@ fun Timeline(vm: StudioViewModel) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(vm::togglePlay) { Icon(if (vm.playing) TablerIcons.PlayerPause else TablerIcons.PlayerPlay, if (vm.playing) "Pause" else "Play") }
             LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                itemsIndexed(d.layers, key = { _, l -> l.id }) { i, l ->
+                itemsIndexed(d.layers.withIndex().filter { it.value.isRaster }, key = { _, iv -> iv.value.id }) { n, iv ->
+                    val i = iv.index; val l = iv.value
                     val thumb = remember(l.id, vm.layerVersions[l.id]) { vm.layerThumb(l, 96).asImageBitmap() }
                     val sel = i == d.activeIndex
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.size(56.dp, 44.dp).clip(RoundedCornerShape(8.dp)).background(Color.White)
                             .border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color(0x33000000), RoundedCornerShape(8.dp))
                             .clickable { vm.selectLayer(i) }) { Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-                        Text("${i + 1}", style = MaterialTheme.typography.labelSmall)
+                        Text("${n + 1}", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
