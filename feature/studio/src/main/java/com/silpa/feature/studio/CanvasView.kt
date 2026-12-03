@@ -54,7 +54,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
     private val handler = Handler(Looper.getMainLooper())
     private val density = resources.displayMetrics.density
 
-    private enum class Mode { None, Draw, ShapeDraw, CloneSource, Gesture, Eyedrop, Lasso, Shape, Wand, Fill, Gradient, TransformMove, TransformCorner, TransformRotate, GuideDrag, Pan }
+    private enum class Mode { None, Draw, ShapeDraw, CloneSource, SelectPen, Gesture, Eyedrop, Lasso, Shape, Wand, Fill, Gradient, TransformMove, TransformCorner, TransformRotate, GuideDrag, Pan }
     private var mode = Mode.None
     private var maxPointers = 0
     private var downTime = 0L
@@ -93,6 +93,9 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         viewM.postTranslate((width - d.width * s) / 2f, (height - d.height * s) / 2f)
         fitted = true; invalidate()
     }
+
+    /** Screen (view) position → canvas pixel, for drag-and-drop. */
+    fun viewToDoc(x: Float, y: Float): PointF = toDoc(x, y)
 
     fun flipView() { val c = PointF(width / 2f, height / 2f); viewM.postScale(-1f, 1f, c.x, c.y); invalidate() }
 
@@ -152,6 +155,11 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
             canvas.drawBitmap(comp.tile(tileKey(tx, ty)), (tx * TILE).toFloat(), (ty * TILE).toFloat(), tilePaint)
         }
         vm.floating?.let { f -> canvas.drawBitmap(f.bitmap, vm.transformMatrix(), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)) }
+        // Selection pen: show the area being painted as a cobalt tint.
+        if (vm.selectionPenActive) comp.stroke?.let { st ->
+            val tint = Paint().apply { colorFilter = android.graphics.PorterDuffColorFilter(0xFF4C6BFF.toInt(), android.graphics.PorterDuff.Mode.SRC_IN); alpha = 110 }
+            for ((k, t) in st.tiles) canvas.drawBitmap(t, (keyX(k) * TILE).toFloat(), (keyY(k) * TILE).toFloat(), tint)
+        }
 
         // Selection: dim unselected areas while the select tool is active.
         val sel = vm.selection
@@ -336,7 +344,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
     private var drawStylus = false
     private fun isPen(e: MotionEvent, i: Int) = e.getToolType(i).let { it == MotionEvent.TOOL_TYPE_STYLUS || it == MotionEvent.TOOL_TYPE_ERASER }
     private fun drawIndex(e: MotionEvent) = e.findPointerIndex(drawId).takeIf { it >= 0 } ?: 0
-    private val toolModes = setOf(Mode.CloneSource, Mode.Draw, Mode.ShapeDraw, Mode.Eyedrop, Mode.Lasso, Mode.Shape, Mode.Gradient, Mode.Fill, Mode.Wand, Mode.TransformMove, Mode.TransformCorner, Mode.TransformRotate, Mode.GuideDrag)
+    private val toolModes = setOf(Mode.SelectPen, Mode.CloneSource, Mode.Draw, Mode.ShapeDraw, Mode.Eyedrop, Mode.Lasso, Mode.Shape, Mode.Gradient, Mode.Fill, Mode.Wand, Mode.TransformMove, Mode.TransformCorner, Mode.TransformRotate, Mode.GuideDrag)
 
     private fun beginPrimary(e: MotionEvent, i: Int) {
         drawId = e.getPointerId(i); drawStylus = isPen(e, i)
@@ -393,6 +401,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
                         predicted = predictor?.predict()?.let { pe -> floatArrayOf(x, y, pe.getX(pe.findPointerIndex(drawId).coerceAtLeast(0)), pe.getY(pe.findPointerIndex(drawId).coerceAtLeast(0))).also { pe.recycle() } }
                     }
                     Mode.ShapeDraw -> { val d = toDoc(x, y); vm.shapeMove(d.x, d.y) }
+                    Mode.SelectPen -> { for (hh in 0 until e.historySize) vm.strokeMove(point(e, i, hh)); vm.strokeMove(point(e, i)) }
                     Mode.Gesture -> gesture(e)
                     Mode.Pan -> { userMoved = true; viewM.postTranslate(x - lastX, y - lastY); invalidate() }
                     Mode.Eyedrop -> sample(x, y)
@@ -445,6 +454,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
                 SelectShape.Lasso -> { mode = Mode.Lasso; lassoPath.reset(); lassoPath.moveTo(d.x, d.y) }
                 SelectShape.Rect, SelectShape.Ellipse -> { mode = Mode.Shape; dragStart = d; dragEnd = d }
                 SelectShape.Wand -> mode = Mode.Wand
+                SelectShape.Pen -> { vm.selectPenBegin(point(e, i)); mode = Mode.SelectPen }
             }
             Tool.Transform -> {
                 if (vm.floating == null && !vm.beginTransform()) { mode = Mode.None; return }
@@ -468,6 +478,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         when (mode) {
             Mode.Draw -> if (cancelled) vm.strokeCancel() else { vm.strokeMove(point(e, i)); vm.strokeEnd() }
             Mode.ShapeDraw -> if (!cancelled) { val d = toDoc(ex, ey); vm.shapeUp(d.x, d.y, 28 * density / scale()) }
+            Mode.SelectPen -> if (cancelled) vm.strokeCancel() else vm.selectPenEnd()
             Mode.CloneSource -> if (!cancelled) { val d = toDoc(ex, ey); vm.setCloneSource(d.x, d.y); performHapticFeedback(HapticFeedbackConstants.CONFIRM) }
             Mode.Gesture -> if (quick && !cancelled) when {
                 maxPointers == 2 -> { vm.undo(); performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) }

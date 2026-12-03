@@ -251,6 +251,16 @@ fun BrushStudioPanel(vm: StudioViewModel, close: () -> Unit) {
             LabeledSlider("Angle", b.angleJitter, 0f..1f) { v -> up { it.copy(angleJitter = v) } }
             LabeledSlider("Opacity", b.opacityJitter, 0f..1f) { v -> up { it.copy(opacityJitter = v) } }
             LabeledSlider("Hue", b.hueJitter, 0f..1f) { v -> up { it.copy(hueJitter = v) } }
+            Section("Dual brush")
+            Text("A second shape breaks up each dab, for broken, organic edges.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(b.dualTip == null, { up { it.copy(dualTip = null) } }, { Text("Off") })
+                TipShape.entries.filter { it != TipShape.Image }.forEach { t -> FilterChip(b.dualTip == t, { up { it.copy(dualTip = t, dualScale = if (it.dualScale <= 0f) 0.6f else it.dualScale) } }, { Text(t.name) }) }
+            }
+            if (b.dualTip != null) {
+                LabeledSlider("Dual size", b.dualScale, 0.1f..3f, { "%.1fx".format(it) }) { v -> up { it.copy(dualScale = v) } }
+                LabeledSlider("Dual scatter", b.dualScatter, 0f..1.5f) { v -> up { it.copy(dualScatter = v) } }
+            }
             Section("Texture & paint")
             LabeledSlider("Grain", b.grain, 0f..1f) { v -> up { it.copy(grain = v) } }
             LabeledSlider("Grain scale", b.grainScale, 0.25f..4f, { "%.1fx".format(it) }) { v -> up { it.copy(grainScale = v) } }
@@ -347,6 +357,20 @@ fun ColorPanel(vm: StudioViewModel, close: () -> Unit) {
             if (vm.recentColors.isNotEmpty()) {
                 Section("Recent")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) { vm.recentColors.forEach { c -> Swatch(c) { vm.pickColor(c) } } }
+            }
+            val ase = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importAse) }
+            val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(vm::paletteFromPhoto) }
+            Section("My palettes")
+            Row {
+                TextButton({ photo.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("From photo") }
+                TextButton({ ase.launch(arrayOf("*/*")) }) { Text("Import .ase") }
+            }
+            vm.customPalettes.forEachIndexed { pi, (name, cols) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    TextButton({ vm.removePalette(pi) }) { Text("Remove") }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) { cols.forEach { c -> Swatch(c) { vm.pickColor(c) } } }
             }
             palettes.forEach { (name, cols) ->
                 Section(name)

@@ -9,5 +9,7 @@ jobs:
         with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew assembleDebug
+      - name: Licence check (Apache-2.0 / MIT only, documented exceptions)
+        run: python3 tools/check_licenses.py
       - uses: actions/upload-artifact@v4
         with: { name: silpa-debug, path: app/build/outputs/apk/debug/*.apk }

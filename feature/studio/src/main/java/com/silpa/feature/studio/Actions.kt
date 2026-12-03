@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -73,6 +74,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
@@ -400,8 +403,16 @@ private fun PrefsTab(vm: StudioViewModel) {
         Switch(vm.stylusOnly, vm::setStylusOnlyPref)
     }
     Row(verticalAlignment = Alignment.CenterVertically) { Text("Left-handed layout", Modifier.weight(1f)); Switch(vm.leftHanded, vm::setLeftHandedPref) }
+    Header("Appearance")
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        com.silpa.core.design.ThemeChoice.entries.forEach { t -> FilterChip(com.silpa.core.design.SilpaSettings.theme == t, { com.silpa.core.design.SilpaSettings.chooseTheme(t) }, { Text(t.label) }) }
+    }
+    Text("The studio stays dark so colours aren't skewed; menus, home and galleries follow this.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Header("Gestures")
     Text("Two-finger tap: undo · Three-finger tap: redo · Four-finger tap: full screen · Pinch: zoom & rotate · Touch and hold: eyedropper · Hold at the end of a stroke: snap to a clean shape",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Header("Keyboard shortcuts")
+    Text("B brush · S smudge · E eraser · L select · V move · G fill · I eyedropper · [ ] size · 1–9, 0 opacity · X swap colours · N new layer · Tab full screen · Ctrl+Z / Ctrl+Shift+Z undo/redo · Ctrl+C / Ctrl+V copy/paste · Ctrl+A / Ctrl+D select all/none · Ctrl+J duplicate · Ctrl+E merge down · Ctrl+0 fit",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Header("History (${vm.history.size} steps)")
     vm.history.entries.asReversed().take(30).forEachIndexed { i, label ->
@@ -420,7 +431,7 @@ fun StudioBankPanel(vm: StudioViewModel, close: () -> Unit) {
     var cat by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf<BankItem?>(null) }
     val scope = rememberCoroutineScope()
-    PanelSurface("Image Bank", close) {
+    PanelSurface("Image Bank", close, actions = { Text("Long-press and drag onto the canvas", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }) {
         Column(Modifier.fillMaxSize()) {
             LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item { FilterChip(cat == null, { cat = null }, { Text("All") }) }
@@ -431,7 +442,18 @@ fun StudioBankPanel(vm: StudioViewModel, close: () -> Unit) {
             LazyVerticalGrid(GridCells.Adaptive(96.dp), contentPadding = PaddingValues(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(shown, key = { it.id }) { item ->
                     val img by produceState<ImageBitmap?>(null, item.id) { value = withContext(Dispatchers.IO) { decodeThumb(item.file.path, 256)?.asImageBitmap() } }
-                    Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Color.White).clickable { menu = item }) {
+                    var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+                    Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(Color.White)
+                        .androidx_onGloballyPositioned { origin = it }
+                        .pointerInput(item.id) {
+                            // Long-press and drag a reference onto the canvas to drop it there as a layer.
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { o -> vm.bankDrag = BankDrag(item, img, origin + o) },
+                                onDragEnd = { vm.bankDrag?.let { dr -> vm.bankDrop?.invoke(dr) }; vm.bankDrag = null },
+                                onDragCancel = { vm.bankDrag = null },
+                            ) { c, d -> c.consume(); vm.bankDrag = vm.bankDrag?.let { it.copy(at = it.at + d) } }
+                        }
+                        .clickable(onClickLabel = "Options for this image") { menu = item }) {
                         img?.let { Image(it, item.category, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                     }
                 }
@@ -455,6 +477,12 @@ fun StudioBankPanel(vm: StudioViewModel, close: () -> Unit) {
         })
     }
 }
+
+/** An Image Bank item being dragged across the screen (root coordinates). */
+data class BankDrag(val item: BankItem, val image: ImageBitmap?, val at: androidx.compose.ui.geometry.Offset)
+
+private fun Modifier.androidx_onGloballyPositioned(f: (androidx.compose.ui.geometry.Offset) -> Unit) =
+    this.then(Modifier.onGloballyPositioned { f(it.positionInRoot()) })
 
 fun decodeThumb(path: String, max: Int): Bitmap? {
     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(path, o)

@@ -130,7 +130,7 @@ fun GalleryScreen(backend: GalleryBackend, modifier: Modifier = Modifier) {
     val nearEnd by remember { derivedStateOf { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= posts.size - 6 } }
     LaunchedEffect(nearEnd, posts.size) { if (nearEnd && !end && posts.isNotEmpty()) loadMore(reset = false) }
 
-    Box(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF15182A), Color(0xFF121316))))) {
+    Box(modifier.fillMaxSize().background(com.silpa.core.design.screenBackground())) {
         PullToRefreshBox(isRefreshing = loading && posts.isEmpty(), onRefresh = { reload++ }, modifier = Modifier.fillMaxSize()) {
             LazyVerticalStaggeredGrid(
                 columns = StaggeredGridCells.Adaptive(150.dp), state = grid,

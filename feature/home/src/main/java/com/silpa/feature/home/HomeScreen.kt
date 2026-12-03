@@ -195,7 +195,7 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
         )
     }
 
-    Box(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF15182A), Color(0xFF121316), Color(0xFF121316))))) {
+    Box(modifier.fillMaxSize().background(com.silpa.core.design.screenBackground())) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= 600.dp
             LazyVerticalGrid(

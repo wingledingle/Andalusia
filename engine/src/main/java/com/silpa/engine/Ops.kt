@@ -77,6 +77,38 @@ object Ops {
 
     // ---------- Fill ----------
 
+    /**
+     * Flood fill that treats gaps up to [gap] px wide in the line art as closed: lines are thickened,
+     * the fill runs inside them, then grows back to the real lines so nothing is left unpainted.
+     */
+    fun floodMaskGapClosing(px: IntArray, w: Int, h: Int, sx: Int, sy: Int, tolerance: Int, gap: Int): BooleanArray {
+        if (gap <= 0) return floodMask(px, w, h, sx, sy, tolerance, 1)
+        if (sx !in 0 until w || sy !in 0 until h) return BooleanArray(w * h)
+        val target = px[sy * w + sx]
+        fun near(c: Int): Boolean {
+            if ((target ushr 24) < 8 && (c ushr 24) < 8) return true
+            return abs((c ushr 24) - (target ushr 24)) <= tolerance && abs(((c shr 16) and 255) - ((target shr 16) and 255)) <= tolerance &&
+                abs(((c shr 8) and 255) - ((target shr 8) and 255)) <= tolerance && abs((c and 255) - (target and 255)) <= tolerance
+        }
+        val line = BooleanArray(w * h) { !near(px[it]) }
+        val thick = line.copyOf(); repeat(gap) { dilate(thick, w, h) }
+        if (thick[sy * w + sx]) return floodMask(px, w, h, sx, sy, tolerance, 1)
+        // Fill the open area inside the thickened lines.
+        val open = IntArray(w * h) { if (thick[it]) 0 else -1 }
+        val fill = floodMask(open, w, h, sx, sy, 0, 0)
+        // Grow back up to the original lines (never across them), plus one pixel under the line edge.
+        repeat(gap + 1) {
+            val src = fill.copyOf()
+            for (y in 0 until h) for (x in 0 until w) {
+                val i = y * w + x
+                if (src[i] || line[i]) continue
+                if ((x > 0 && src[i - 1]) || (x < w - 1 && src[i + 1]) || (y > 0 && src[i - w]) || (y < h - 1 && src[i + w])) fill[i] = true
+            }
+        }
+        dilate(fill, w, h)
+        return fill
+    }
+
     /** Scanline flood fill. Returns the filled region (grown by [grow] px to close small gaps/halo). */
     fun floodMask(px: IntArray, w: Int, h: Int, sx: Int, sy: Int, tolerance: Int, grow: Int): BooleanArray {
         val mask = BooleanArray(w * h)

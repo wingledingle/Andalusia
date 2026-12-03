@@ -131,3 +131,38 @@ class LayerFeatureTest {
         assertEquals(1.2f, back.layers[2].adjust!!.values[2], 0.001f)
     }
 }
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35])
+class ToolExtrasTest {
+    @Test fun gapClosingFillStaysInsideBrokenOutline() {
+        val w = 200; val h = 200
+        // A square outline with a 4px gap on the right side; outside is open canvas.
+        val px = IntArray(w * h)
+        for (i in 40..160) { px[40 * w + i] = Color.BLACK; px[160 * w + i] = Color.BLACK; px[i * w + 40] = Color.BLACK; if (i !in 98..101) px[i * w + 160] = Color.BLACK }
+        val leaky = com.silpa.engine.Ops.floodMask(px, w, h, 100, 100, 10, 0)
+        assertTrue("plain fill leaks out through the gap", leaky[10 * w + 10])
+        val closed = com.silpa.engine.Ops.floodMaskGapClosing(px, w, h, 100, 100, 10, 3)
+        assertTrue("gap-closing fill stays inside", !closed[10 * w + 10] && !closed[100 * w + 190])
+        assertTrue("and still reaches the outline", closed[100 * w + 42] && closed[42 * w + 100])
+    }
+
+    @Test fun readsAdobeSwatches() {
+        val out = java.io.ByteArrayOutputStream(); val d = java.io.DataOutputStream(out)
+        d.writeBytes("ASEF"); d.writeInt(0x10000); d.writeInt(1)
+        val body = java.io.ByteArrayOutputStream(); val b = java.io.DataOutputStream(body)
+        b.writeShort(4); "Red".forEach { b.writeChar(it.code) }; b.writeChar(0); b.writeBytes("RGB "); b.writeFloat(1f); b.writeFloat(0f); b.writeFloat(0f); b.writeShort(2)
+        d.writeShort(1); d.writeInt(body.size()); d.write(body.toByteArray())
+        val sw = com.silpa.engine.Ase.read(out.toByteArray().inputStream())
+        assertEquals(listOf("Red" to Color.RED), sw)
+    }
+
+    @Test fun dualBrushBreaksUpTheStroke() {
+        val plain = com.silpa.engine.BrushLibrary.byId("Painting/Hard Round")!!.copy(size = 40f)
+        val dual = plain.copy(dualTip = com.silpa.engine.TipShape.Splatter, dualScale = 0.8f, dualScatter = 0.6f)
+        fun ink(b: com.silpa.engine.BrushSettings) = com.silpa.feature.studio.renderBrushPreview(b, 300, 96, Color.BLACK).let { bm -> IntArray(bm.width * bm.height).also { bm.getPixels(it, 0, bm.width, 0, 0, bm.width, bm.height) }.count { Color.alpha(it) > 128 } }
+        val a = ink(plain); val bb = ink(dual)
+        assertTrue("dual brush paints less solid coverage ($bb vs $a)", bb in 1 until (a * 0.8).toInt())
+    }
+}

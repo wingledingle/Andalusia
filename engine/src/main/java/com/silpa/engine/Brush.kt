@@ -60,6 +60,10 @@ data class BrushSettings(
     val custom: Boolean = false,
     /** Nullable so brushes saved before this field existed still load. */
     val pattern: TonePattern? = null,
+    /** Dual brush: a second shape that breaks up each dab (null = off). */
+    val dualTip: TipShape? = null,
+    val dualScale: Float = 0.6f,
+    val dualScatter: Float = 0.5f,
 ) : java.io.Serializable {
     private companion object { private const val serialVersionUID = 1L }
 }

@@ -76,7 +76,7 @@ object StudioClipboard {
     var x = 0; var y = 0
     fun file(ctx: android.content.Context) = File(ctx.cacheDir, "clipboard.png")
 }
-enum class SelectShape(val label: String) { Lasso("Lasso"), Rect("Rectangle"), Ellipse("Ellipse"), Wand("Magic wand") }
+enum class SelectShape(val label: String) { Lasso("Lasso"), Rect("Rectangle"), Ellipse("Ellipse"), Wand("Magic wand"), Pen("Paint") }
 enum class FillMode(val label: String) { Flood("Bucket"), Linear("Linear gradient"), Radial("Radial gradient") }
 enum class TransformMode(val label: String) { Uniform("Uniform"), Free("Free"), Distort("Distort") }
 enum class DrawMode(val label: String) { Freehand("Freehand"), Line("Line"), Curve("Curve"), Polygon("Polygon"), Rect("Rectangle"), Ellipse("Ellipse") }
@@ -151,6 +151,9 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     var shapesOpen by mutableStateOf(false)
     /** While the size fader moves, the canvas shows the real brush size. */
     var sizePreviewUntil = 0L
+    var bankDrag by mutableStateOf<BankDrag?>(null)
+    /** Set by the screen: drops a dragged bank image where the finger was released. */
+    var bankDrop: ((BankDrag) -> Unit)? = null
     /** Last Actions tab, so the panel reopens where you left it. */
     var actionsTab by mutableIntStateOf(0)
     val recentColors = mutableStateListOf<Int>()
@@ -166,6 +169,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     var shapePending by mutableStateOf(false); private set
     var fillMode by mutableStateOf(FillMode.Flood)
     var fillTolerance by mutableFloatStateOf(24f)
+    /** Bucket fill treats gaps this wide in the line art as closed. */
+    var gapClosing by mutableFloatStateOf(prefs.getFloat("gap", 2f))
+    /** Palettes the user imported (.ase) or made from photos: name → colours. */
+    val customPalettes = mutableStateListOf<Pair<String, List<Int>>>()
     var fillAllLayers by mutableStateOf(true)
     var transformMode by mutableStateOf(TransformMode.Uniform)
     var floating: Ops.Floating? by mutableStateOf(null); private set
@@ -202,6 +209,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { if (StudioClipboard.bitmap == null) StudioClipboard.bitmap = BitmapFactory.decodeFile(StudioClipboard.file(app).path) }
         runCatching { ObjectInputStream(customFile.inputStream()).use { @Suppress("UNCHECKED_CAST") customBrushes.addAll(it.readObject() as List<BrushSettings>) } }
         prefs.getString("recent", null)?.split(',')?.mapNotNull { it.toIntOrNull() }?.let { recentColors.addAll(it) }
+        runCatching { prefs.getString("palettes", null)?.let { org.json.JSONArray(it) }?.let { a -> for (i in 0 until a.length()) { val o = a.getJSONObject(i); val c = o.getJSONArray("colors"); customPalettes += o.getString("name") to (0 until c.length()).map { c.getInt(it) } } } }
     }
 
     // ---------------- Project lifecycle ----------------
@@ -364,6 +372,60 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun swapColors() { val c = color; color = secondaryColor; secondaryColor = c; prefs.edit().putInt("color", color).putInt("color2", secondaryColor).apply() }
     fun setSecondary(c: Int) { secondaryColor = c or 0xFF000000.toInt(); prefs.edit().putInt("color2", secondaryColor).apply() }
+
+    // ---- Palettes ----
+    private fun savePalettes() {
+        val a = org.json.JSONArray()
+        customPalettes.forEach { (n, cs) -> a.put(org.json.JSONObject().put("name", n).put("colors", org.json.JSONArray(cs))) }
+        prefs.edit().putString("palettes", a.toString()).apply()
+    }
+
+    fun importAse(uri: Uri) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val r = runCatching { withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { com.silpa.engine.Ase.read(it) } } }
+        r.onSuccess { sw -> if (sw.isEmpty()) toast = "No colours found in that file" else { customPalettes += (uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Imported") to sw.map { it.second }.take(64); savePalettes(); toast = "Imported ${sw.size} colours" } }
+        r.onFailure { toast = it.message ?: "Couldn't read that swatch file" }
+    }
+
+    /** Builds a palette of the image's main colours (k-means). */
+    fun paletteFromPhoto(uri: Uri) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val bmp = withContext(Dispatchers.IO) { decodeSampled(ctx, uri, 256) } ?: run { toast = "Couldn't read that photo"; return@launch }
+        val cols = withContext(Dispatchers.Default) { kmeansPalette(bmp, 10) }
+        customPalettes += "Photo palette ${customPalettes.size + 1}" to cols; savePalettes(); toast = "Palette created"
+    }
+
+    fun removePalette(i: Int) { customPalettes.removeAt(i); savePalettes() }
+
+    private fun kmeansPalette(b: Bitmap, k: Int): List<Int> {
+        val s = Bitmap.createScaledBitmap(b, 64, 64, true)
+        val px = IntArray(64 * 64); s.getPixels(px, 0, 64, 0, 0, 64, 64)
+        val pts = px.filter { Color.alpha(it) > 128 }.ifEmpty { return emptyList() }
+        var cent = (0 until k).map { pts[(it * pts.size / k).coerceAtMost(pts.lastIndex)] }.map { floatArrayOf(Color.red(it).toFloat(), Color.green(it).toFloat(), Color.blue(it).toFloat()) }
+        var counts = IntArray(k)
+        repeat(10) {
+            val sums = Array(k) { FloatArray(3) }; counts = IntArray(k)
+            for (c in pts) {
+                val r = Color.red(c); val g = Color.green(c); val bl = Color.blue(c)
+                var best = 0; var bd = Float.MAX_VALUE
+                for ((i, ce) in cent.withIndex()) { val dd = (ce[0] - r) * (ce[0] - r) + (ce[1] - g) * (ce[1] - g) + (ce[2] - bl) * (ce[2] - bl); if (dd < bd) { bd = dd; best = i } }
+                sums[best][0] += r.toFloat(); sums[best][1] += g.toFloat(); sums[best][2] += bl.toFloat(); counts[best]++
+            }
+            cent = cent.mapIndexed { i, c -> if (counts[i] == 0) c else floatArrayOf(sums[i][0] / counts[i], sums[i][1] / counts[i], sums[i][2] / counts[i]) }
+        }
+        return cent.indices.filter { counts[it] > 0 }.sortedBy { val hsv = FloatArray(3); Color.RGBToHSV(cent[it][0].toInt(), cent[it][1].toInt(), cent[it][2].toInt(), hsv); hsv[2] }
+            .map { Color.rgb(cent[it][0].toInt(), cent[it][1].toInt(), cent[it][2].toInt()) }
+    }
+
+    /** Drops an image (e.g. dragged from the Image Bank) as a new layer centred on canvas point ([x], [y]). */
+    fun dropImage(bmp: Bitmap, name: String, x: Float, y: Float) {
+        val d = doc ?: return
+        val s = minOf(1f, minOf(d.width, d.height) * 0.45f / maxOf(bmp.width, bmp.height))
+        val w = bmp.width * s; val h = bmp.height * s
+        val full = Bitmap.createBitmap(d.width, d.height, Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(full).drawBitmap(bmp, null, RectF(x - w / 2, y - h / 2, x + w / 2, y + h / 2), Paint(Paint.FILTER_BITMAP_FLAG))
+        addLayerWith(name, full = full)
+    }
 
     fun setStylusOnlyPref(v: Boolean) { stylusOnly = v; prefs.edit().putBoolean("stylusOnly", v).apply() }
     fun setLeftHandedPref(v: Boolean) { leftHanded = v; prefs.edit().putBoolean("leftHanded", v).apply() }
@@ -570,14 +632,15 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val l = paintTarget() ?: return
         if (x < 0 || y < 0 || x >= d.width || y >= d.height) return
         busy = "Filling…"
-        val tol = fillTolerance.toInt(); val c = color
+        val tol = fillTolerance.toInt(); val c = color; val gap = gapClosing.toInt()
+        prefs.edit().putFloat("gap", gapClosing).apply()
         viewModelScope.launch {
             kotlinx.coroutines.yield()
             runCatching {
                 val src = regionSource(d)
                 val mask = withContext(Dispatchers.Default) {
                     val px = IntArray(d.width * d.height); src.getPixels(px, 0, d.width, 0, 0, d.width, d.height); src.recycle()
-                    Ops.floodMask(px, d.width, d.height, x.toInt(), y.toInt(), tol, 1)
+                    Ops.floodMaskGapClosing(px, d.width, d.height, x.toInt(), y.toInt(), tol, gap)
                 }
                 commit(Ops.fillMask("Fill", l, d, selection, mask, c)); rememberColor(c)
             }.onFailure { toast = if (it is OutOfMemoryError) tooBig else "Fill failed: ${it.message}" }
@@ -848,6 +911,23 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun rasterizeText(i: Int) = structure("Rasterize text") { it.layers[i].text = null }
 
     // ---- Selection extras & clipboard ----
+
+    // ---- Selection pen ----
+    private var selPenLayer: Layer? = null
+    val selectionPenActive get() = selPenLayer != null
+
+    fun selectPenBegin(p: StrokePoint) {
+        val d = doc ?: return
+        val tmp = Layer("selection-pen", "Selection", d.width, d.height); selPenLayer = tmp
+        strokes.begin(tmp, toolBrush[Tool.Brush]!!.copy(mode = BrushMode.Paint, opacity = 1f, glow = false, wetMix = 0f), Color.BLACK, Symmetry(), 0.2f, p)
+        invalidateView()
+    }
+
+    fun selectPenEnd() {
+        val tmp = selPenLayer ?: return
+        strokes.end(); selPenLayer = null
+        selectionChange { selection.fromLayer(tmp, selectOp) }
+    }
 
     fun featherSelection(radius: Float) = selectionChange { selection.feather(radius) }
 

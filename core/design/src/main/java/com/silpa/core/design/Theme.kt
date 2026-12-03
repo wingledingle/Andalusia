@@ -8,6 +8,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -123,4 +125,32 @@ fun SilpaTheme(darkTheme: Boolean = true, content: @Composable () -> Unit) {
             content = content,
         )
     }
+}
+
+enum class ThemeChoice(val label: String) { Dark("Dark"), Light("Light"), System("Match system") }
+
+/** App-wide appearance setting (persisted). */
+object SilpaSettings {
+    private var prefs: android.content.SharedPreferences? = null
+    var theme by androidx.compose.runtime.mutableStateOf(ThemeChoice.Dark)
+        private set
+
+    fun init(context: android.content.Context) {
+        prefs = context.getSharedPreferences("settings", 0)
+        theme = runCatching { ThemeChoice.valueOf(prefs!!.getString("theme", "Dark")!!) }.getOrDefault(ThemeChoice.Dark)
+    }
+
+    fun chooseTheme(t: ThemeChoice) { theme = t; prefs?.edit()?.putString("theme", t.name)?.apply() }
+}
+
+/** Soft screen background that follows the theme (used by Home, Image Bank and Gallery). */
+@Composable
+fun screenBackground(): androidx.compose.ui.graphics.Brush {
+    val c = MaterialTheme.colorScheme
+    return androidx.compose.ui.graphics.Brush.verticalGradient(listOf(c.primaryContainer.copy(alpha = 0.18f).compositeOverCompat(c.background), c.background, c.background))
+}
+
+private fun Color.compositeOverCompat(bg: Color): Color {
+    val a = alpha
+    return Color(red * a + bg.red * (1 - a), green * a + bg.green * (1 - a), blue * a + bg.blue * (1 - a), 1f)
 }

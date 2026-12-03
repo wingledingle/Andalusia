@@ -156,7 +156,7 @@ fun BankScreen(modifier: Modifier = Modifier, incoming: List<Uri> = emptyList(),
     }
     val counts = remember(items) { items.groupingBy { it.category }.eachCount() }
 
-    Box(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF15182A), Color(0xFF121316))))) {
+    Box(modifier.fillMaxSize().background(com.silpa.core.design.screenBackground())) {
         LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Adaptive(140.dp),
             contentPadding = PaddingValues(start = Spacing.l, end = Spacing.l, bottom = 110.dp),

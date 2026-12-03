@@ -55,6 +55,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.shadow
+import kotlinx.coroutines.launch
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -140,13 +152,29 @@ fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = vi
     }
     LaunchedEffect(vm.toast) { vm.toast?.let { snack.showSnackbar(it); vm.toast = null } }
     var canvasView by remember { mutableStateOf<CanvasView?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    vm.bankDrop = { dr ->
+        val cv = canvasView
+        if (cv != null) {
+            val p = cv.viewToDoc(dr.at.x, dr.at.y)
+            val d = vm.doc
+            if (d != null && p.x in 0f..d.width.toFloat() && p.y in 0f..d.height.toFloat()) {
+                vm.panel = Panel.None
+                scope.launch { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(dr.item.file.path) }?.let { vm.dropImage(it, dr.item.category.trimEnd('s'), p.x, p.y) } }
+            } else vm.toast = "Drop it on the canvas"
+        }
+    }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(vm.doc) { runCatching { focus.requestFocus() } }
     val context = LocalContext.current
     val share: (java.io.File, String) -> Unit = { file, mime ->
         val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share"))
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF2A2B2F))) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF2A2B2F))
+        .focusRequester(focus).focusable()
+        .onPreviewKeyEvent { e -> handleShortcut(vm, canvasView, e) }) {
         val wide = maxWidth >= 840.dp
         val doc = vm.doc
         if (doc != null) {
@@ -200,6 +228,14 @@ fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = vi
 
         vm.referenceImage?.let { ReferenceWindow(vm, it) }
 
+        vm.bankDrag?.let { dr ->
+            val dens = androidx.compose.ui.platform.LocalDensity.current
+            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset((dr.at.x - with(dens) { 48.dp.toPx() }).roundToInt(), (dr.at.y - with(dens) { 48.dp.toPx() }).roundToInt()) }
+                .size(96.dp).shadow(16.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)).background(Color.White)) {
+                dr.image?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+            }
+        }
+
         (vm.busy ?: if (doc == null) "Opening…" else null)?.let { msg ->
             Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest, shadowElevation = 8.dp) {
                 Row(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -209,6 +245,43 @@ fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = vi
         }
         SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 96.dp))
     }
+}
+
+/** Hardware keyboard shortcuts (tablets, Chromebooks). Letters only fire when no panel is open. */
+private fun handleShortcut(vm: StudioViewModel, cv: CanvasView?, e: androidx.compose.ui.input.key.KeyEvent): Boolean {
+    if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return false
+    val k = e.key; val ctrl = e.isCtrlPressed || e.isMetaPressed
+    if (ctrl) when (k) {
+        Key.Z -> { if (e.isShiftPressed) vm.redo() else vm.undo(); return true }
+        Key.Y -> { vm.redo(); return true }
+        Key.C -> { vm.copySelectionToClipboard(); return true }
+        Key.V -> { vm.paste(); return true }
+        Key.S -> { vm.saveNow(); vm.toast = "Saved"; return true }
+        Key.A -> { vm.selectAll(); return true }
+        Key.D -> { vm.deselect(); return true }
+        Key.I -> { if (e.isShiftPressed) { vm.invertSelection(); return true } }
+        Key.J -> { vm.duplicateLayer(vm.doc?.activeIndex ?: return false); return true }
+        Key.E -> { vm.mergeDown(vm.doc?.activeIndex ?: return false); return true }
+        Key.Zero -> { cv?.fit(); return true }
+    }
+    if (vm.panel != Panel.None || ctrl) return false
+    when (k) {
+        Key.B -> vm.selectTool(Tool.Brush); Key.S -> vm.selectTool(Tool.Smudge); Key.E -> vm.selectTool(Tool.Eraser)
+        Key.L -> vm.selectTool(Tool.Select); Key.V -> { vm.selectTool(Tool.Transform); vm.beginTransform() }
+        Key.G -> vm.selectTool(Tool.Fill); Key.I -> vm.selectTool(Tool.Eyedropper)
+        Key.LeftBracket -> vm.updateBrush { it.copy(size = (it.size / 1.15f).coerceAtLeast(0.5f)) }
+        Key.RightBracket -> vm.updateBrush { it.copy(size = (it.size * 1.15f).coerceAtMost(1000f)) }
+        Key.X -> vm.swapColors()
+        Key.Tab, Key.F -> vm.fullscreen = !vm.fullscreen
+        Key.Escape -> { if (vm.floating != null) vm.cancelTransform() else vm.deselect() }
+        Key.Enter -> { if (vm.floating != null) vm.commitTransform() else if (vm.shapePending) vm.finishShape() else return false }
+        Key.N -> vm.addLayer()
+        Key.One, Key.Two, Key.Three, Key.Four, Key.Five, Key.Six, Key.Seven, Key.Eight, Key.Nine ->
+            vm.updateBrush { it.copy(opacity = (listOf(Key.One, Key.Two, Key.Three, Key.Four, Key.Five, Key.Six, Key.Seven, Key.Eight, Key.Nine).indexOf(k) + 1) / 10f) }
+        Key.Zero -> vm.updateBrush { it.copy(opacity = 1f) }
+        else -> return false
+    }
+    return true
 }
 
 @Composable
@@ -399,6 +472,13 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
                     Slider(vm.fillTolerance, { vm.fillTolerance = it }, valueRange = 0f..255f, modifier = Modifier.widthIn(max = 360.dp))
                 }
             }
+            if (vm.tool == Tool.Fill && vm.fillMode == FillMode.Flood) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Gap closing ${vm.gapClosing.roundToInt()} px", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(110.dp))
+                    Slider(vm.gapClosing, { vm.gapClosing = it }, valueRange = 0f..12f, steps = 11, modifier = Modifier.widthIn(max = 360.dp))
+                }
+            }
+            if (vm.tool == Tool.Select && vm.selectShape == SelectShape.Pen) Text("Paint to select with your current brush", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
         }
     }
 }

@@ -114,6 +114,18 @@ class Selection(private val width: Int, private val height: Int) {
         active = tiles.isNotEmpty(); onChanged?.invoke()
     }
 
+    /** Adds/subtracts the painted pixels of [l] (selection pen). */
+    fun fromLayer(l: Layer, op: SelectOp) {
+        if (op == SelectOp.Replace || !active) tiles.clear()
+        val p = Paint().apply { if (op == SelectOp.Subtract) blendMode = BlendMode.DST_OUT }
+        for ((k, t) in l.tiles) {
+            if (op == SelectOp.Subtract && k !in tiles) continue
+            val m = tiles.getOrPut(k) { Bitmap.createBitmap(TILE, TILE, Bitmap.Config.ALPHA_8) }
+            Canvas(m).drawBitmap(t, 0f, 0f, p)
+        }
+        active = tiles.isNotEmpty(); outline = null; onChanged?.invoke()
+    }
+
     fun invert() {
         if (!active) { selectAll(); return }
         val p = Paint().apply { blendMode = BlendMode.DST_OUT }

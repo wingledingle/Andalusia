@@ -209,6 +209,7 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
     private val patternShaders = HashMap<TonePattern, BitmapShader>()
 
     private fun grainShader(): BitmapShader? {
+        dualShader()?.let { return it }
         brush.pattern?.let { t -> return patternShaders.getOrPut(t) { BitmapShader(TipFactory.pattern(t), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT) } }
         if (brush.grain <= 0f) return null
         val bucket = (brush.grain * 10).toInt().coerceIn(1, 10)
@@ -228,6 +229,37 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         val x0 = floor((x - r) / TILE).toInt().coerceAtLeast(0); val x1 = floor((x + r) / TILE).toInt().coerceAtMost(doc.tilesX - 1)
         val y0 = floor((y - r) / TILE).toInt().coerceAtLeast(0); val y1 = floor((y + r) / TILE).toInt().coerceAtMost(doc.tilesY - 1)
         for (ty in y0..y1) for (tx in x0..x1) f(tileKey(tx, ty), tx * TILE, ty * TILE)
+    }
+
+    private val dualShaders = HashMap<String, BitmapShader>()
+
+    /**
+     * Dual brush: the second shape is scattered into a tileable texture anchored to the canvas, and
+     * every dab is cut by it, so the whole stroke breaks up consistently (dabs overlap too much for
+     * per-dab cutting to show).
+     */
+    private fun dualShader(): BitmapShader? {
+        val dual = brush.dualTip ?: return null
+        val key = "$dual:${(brush.dualScale * 20).toInt()}:${(brush.dualScatter * 20).toInt()}:${(brush.size / 4).toInt()}"
+        return dualShaders.getOrPut(key) {
+            val n = 256
+            val tex = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+            val c = Canvas(tex)
+            val second = TipFactory.tip(brush.copy(tip = dual, hardness = 0.9f, tipImagePath = null))
+            val stamp = (brush.size * brush.dualScale.coerceIn(0.1f, 3f)).coerceIn(4f, n / 2f)
+            val count = (n * n / (stamp * stamp) * (1.6f - brush.dualScatter.coerceIn(0f, 1.5f)) * 1.2f).toInt().coerceIn(6, 600)
+            val r = Random(dual.ordinal * 31 + 7)
+            val m = Matrix(); val p = Paint(Paint.FILTER_BITMAP_FLAG).apply { color = Color.BLACK }
+            repeat(count) {
+                val x = r.nextFloat() * n; val y = r.nextFloat() * n; val rot = r.nextFloat() * 360f
+                // Draw with wrap-around so the texture tiles seamlessly.
+                for (ox in listOf(-n, 0, n)) for (oy in listOf(-n, 0, n)) {
+                    m.reset(); m.postTranslate(-TipFactory.RES / 2f, -TipFactory.RES / 2f); m.postScale(stamp / TipFactory.RES, stamp / TipFactory.RES); m.postRotate(rot); m.postTranslate(x + ox, y + oy)
+                    c.drawBitmap(second, m, p)
+                }
+            }
+            BitmapShader(tex, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        }
     }
 
     private fun paintDab(x: Float, y: Float, d: Float, alpha: Float, angle: Float, c: Int) {
@@ -255,7 +287,7 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
             dabMatrix.postTranslate(x - ox, y - oy)
             if (shader != null) {
                 dabMatrix.invert(inv)
-                val gs = if (brush.pattern != null) 1f else brush.grainScale * 2f
+                val gs = if (brush.pattern != null || brush.dualTip != null) 1f else brush.grainScale * 2f
                 localM.setScale(gs, gs); localM.postTranslate(-ox.toFloat(), -oy.toFloat()); localM.postConcat(inv)
                 shader.setLocalMatrix(localM)
             }

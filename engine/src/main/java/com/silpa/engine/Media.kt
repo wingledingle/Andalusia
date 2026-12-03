@@ -271,3 +271,43 @@ object Abr {
         return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
     }
 }
+
+
+/** Adobe Swatch Exchange (.ase) palettes: RGB, CMYK, Gray and Lab swatches. */
+object Ase {
+    fun read(input: InputStream): List<Pair<String, Int>> {
+        val d = DataInputStream(input.buffered())
+        require(String(ByteArray(4).also { d.readFully(it) }) == "ASEF") { "Not an Adobe swatch file" }
+        d.readInt()
+        val blocks = d.readInt()
+        val out = mutableListOf<Pair<String, Int>>()
+        repeat(blocks) {
+            val type = d.readUnsignedShort(); val len = d.readInt()
+            val body = ByteArray(len); d.readFully(body)
+            if (type != 0x0001) return@repeat
+            val b = DataInputStream(body.inputStream())
+            val n = b.readUnsignedShort(); val name = String(CharArray(n) { b.readChar() }).trimEnd('\u0000')
+            val model = String(ByteArray(4).also { b.readFully(it) })
+            fun f() = b.readFloat()
+            val color = when (model) {
+                "RGB " -> Color.rgb((f() * 255).toInt().coerceIn(0, 255), (f() * 255).toInt().coerceIn(0, 255), (f() * 255).toInt().coerceIn(0, 255))
+                "CMYK" -> { val c = f(); val m = f(); val y = f(); val k = f()
+                    Color.rgb((255 * (1 - c) * (1 - k)).toInt(), (255 * (1 - m) * (1 - k)).toInt(), (255 * (1 - y) * (1 - k)).toInt()) }
+                "Gray" -> { val g = (f() * 255).toInt().coerceIn(0, 255); Color.rgb(g, g, g) }
+                "LAB " -> labToRgb(f() * 100f, f(), f())
+                else -> return@repeat
+            }
+            out += name.ifBlank { "#%06X".format(color and 0xFFFFFF) } to color
+        }
+        return out
+    }
+
+    private fun labToRgb(l: Float, a: Float, bb: Float): Int {
+        var y = (l + 16) / 116f; var x = a / 500f + y; var z = y - bb / 200f
+        fun f(t: Float) = if (t * t * t > 0.008856f) t * t * t else (t - 16f / 116f) / 7.787f
+        x = 0.95047f * f(x); y = f(y); z = 1.08883f * f(z)
+        fun g(c: Float) = (if (c > 0.0031308f) 1.055f * Math.pow(c.toDouble(), 1 / 2.4).toFloat() - 0.055f else 12.92f * c).coerceIn(0f, 1f)
+        val r = g(x * 3.2406f + y * -1.5372f + z * -0.4986f); val gg = g(x * -0.9689f + y * 1.8758f + z * 0.0415f); val b = g(x * 0.0557f + y * -0.2040f + z * 1.0570f)
+        return Color.rgb((r * 255).toInt(), (gg * 255).toInt(), (b * 255).toInt())
+    }
+}
