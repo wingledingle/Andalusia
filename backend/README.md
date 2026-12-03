@@ -1,0 +1,42 @@
+# Silpa Gallery server (Supabase)
+
+The app's online gallery runs on a free Supabase project. The app works fully without it;
+the Gallery tab and "Post to Gallery" only appear when the keys below are present.
+
+## Set up (about 10 minutes)
+1. Create a project at supabase.com (free tier is fine). Pick a region near your users.
+2. **SQL Editor → New query**: paste `supabase/migrations/0001_gallery.sql`, run it.
+3. **Authentication → Sign In / Providers**: turn on **Allow anonymous sign-ins**
+   (people get a private account the first time they like, comment or post; no email needed).
+4. **Project Settings → API**: copy the **Project URL** and the **anon public** key into
+   `keystore.properties`:
+   ```
+   supabaseUrl=https://YOUR-PROJECT.supabase.co
+   supabaseAnonKey=eyJ...
+   ```
+   The anon key is safe to ship in the app: every table is protected by row-level security.
+   Never put the `service_role` key in the app.
+5. Rebuild (`./gradlew bundleRelease`). The Gallery tab appears.
+
+## Moderating (required by Google Play)
+Every new post starts as **pending** and is invisible to everyone except its author.
+- **Table Editor → `moderation_queue`** lists pending posts and posts hidden by reports.
+- Open the image with the public URL `https://YOUR-PROJECT.supabase.co/storage/v1/object/public/artworks/<image_path>`.
+- Approve: in **Table Editor → posts**, set `status` to `approved` (or `rejected`). Or in SQL:
+  ```sql
+  update posts set status = 'approved' where id = '...';
+  ```
+- Reports are in the `reports` table. Three reports automatically hide a post or comment;
+  review and either restore it (`status = 'approved'`) or delete it.
+- To ban someone, delete their user in **Authentication → Users** (their posts, comments and
+  likes are removed with them).
+
+Check the queue regularly. Play expects ongoing moderation and responsiveness to reports.
+
+## Testing the schema locally
+`test/` contains a stand-in for Supabase's auth/storage schemas and behavioural tests:
+```
+createdb silpa_test
+psql -d silpa_test -f test/supabase_stub.sql -f supabase/migrations/0001_gallery.sql -f test/scenarios.sql
+```
+It ends with `ALL GALLERY SCENARIOS PASSED`.

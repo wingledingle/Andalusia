@@ -23,6 +23,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         ProManager.get(this)
         Ads.bannerUnitId = BuildConfig.ADMOB_BANNER_ID
+        com.silpa.feature.gallery.Gallery.configure(this, BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY)
         Ads.init(this)
         handle(intent)
         setContent { SilpaTheme { SilpaApp(incoming.value) { incoming.value = emptyList() } } }

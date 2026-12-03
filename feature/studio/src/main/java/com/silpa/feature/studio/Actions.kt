@@ -361,6 +361,13 @@ private fun CanvasSizeEditor(vm: StudioViewModel) {
 @Composable
 private fun ShareTab(vm: StudioViewModel, share: (java.io.File, String) -> Unit) {
     var pending by remember { mutableStateOf<StudioViewModel.Format?>(null) }
+    val gallery = com.silpa.feature.gallery.Gallery.backend
+    var posting by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    if (gallery != null) {
+        ActionRow("Post to Silpa Gallery", "Share this artwork with the community (reviewed before it appears)") { posting = vm.compositor.renderPreview(2048) }
+        posting?.let { art -> com.silpa.feature.gallery.PostToGalleryDialog(gallery, art, vm.doc?.name ?: "Untitled", onDone = { msg -> posting = null; vm.toast = msg }) { posting = null } }
+        Header("Export")
+    }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri -> val f = pending; if (uri != null && f != null) vm.export(f, uri) }
     StudioViewModel.Format.entries.forEach { f ->
         val needsAnim = f == StudioViewModel.Format.GIF || f == StudioViewModel.Format.MP4

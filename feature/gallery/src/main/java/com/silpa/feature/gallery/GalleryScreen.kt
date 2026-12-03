@@ -1,0 +1,451 @@
+package com.silpa.feature.gallery
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.silpa.core.design.SilpaButton
+import com.silpa.core.design.SilpaSkeuo
+import com.silpa.core.design.Spacing
+import com.silpa.ml.Bank
+import com.silpa.monetization.BannerAd
+import compose.icons.TablerIcons
+import compose.icons.tablericons.DotsVertical
+import compose.icons.tablericons.Heart
+import compose.icons.tablericons.MessageCircle
+import compose.icons.tablericons.User
+import compose.icons.tablericons.X
+import kotlinx.coroutines.launch
+
+@Composable
+fun netImage(url: String, maxSide: Int): ImageBitmap? =
+    produceState<ImageBitmap?>(null, url, maxSide) { value = NetImages.load(url, maxSide)?.asImageBitmap() }.value
+
+val reportReasons = listOf("Sexual or explicit content", "Violence or gore", "Harassment or bullying", "Hate speech", "Spam or scams", "Stolen artwork", "Something else")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GalleryScreen(backend: GalleryBackend, modifier: Modifier = Modifier) {
+    val scope = rememberCoroutineScope()
+    val snack = remember { SnackbarHostState() }
+    var feed by rememberSaveable { mutableStateOf(Feed.New) }
+    val posts = remember { mutableStateListOf<GalleryPost>() }
+    val liked = remember { mutableStateListOf<String>() }
+    var blocked by remember { mutableStateOf(emptySet<String>()) }
+    var loading by remember { mutableStateOf(false) }
+    var end by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var open by remember { mutableStateOf<GalleryPost?>(null) }
+    var showMine by remember { mutableStateOf(false) }
+    var reload by remember { mutableIntStateOf(0) }
+    val grid = rememberLazyStaggeredGridState()
+
+    suspend fun loadMore(reset: Boolean) {
+        if (loading) return
+        loading = true; error = null
+        runCatching {
+            if (reset) { blocked = runCatching { backend.blocked() }.getOrDefault(blocked); end = false }
+            val page = backend.feed(feed, if (reset) 0 else posts.size, blocked)
+            if (reset) posts.clear()
+            posts += page.filter { p -> posts.none { it.id == p.id } }
+            if (page.size < 30) end = true
+            if (backend.signedIn) liked.addAll(backend.likedIds(page.map { it.id }) - liked.toSet())
+        }.onFailure { error = it.message ?: "Couldn't reach the gallery" }
+        loading = false
+    }
+
+    LaunchedEffect(feed, reload) { loadMore(reset = true) }
+    val nearEnd by remember { derivedStateOf { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= posts.size - 6 } }
+    LaunchedEffect(nearEnd, posts.size) { if (nearEnd && !end && posts.isNotEmpty()) loadMore(reset = false) }
+
+    Box(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF15182A), Color(0xFF121316))))) {
+        PullToRefreshBox(isRefreshing = loading && posts.isEmpty(), onRefresh = { reload++ }, modifier = Modifier.fillMaxSize()) {
+            LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Adaptive(150.dp), state = grid,
+                contentPadding = PaddingValues(start = Spacing.l, end = Spacing.l, bottom = 110.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.s), verticalItemSpacing = Spacing.s, modifier = Modifier.fillMaxSize(),
+            ) {
+                item(span = StaggeredGridItemSpan.FullLine) {
+                    Column(Modifier.statusBarsPadding().padding(top = Spacing.m)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Gallery", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                                Text("Art shared by the Silpa community", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton({ showMine = true }) { Icon(TablerIcons.User, "My gallery") }
+                        }
+                        Row(Modifier.padding(vertical = Spacing.s), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Feed.entries.forEach { f -> FilterChip(feed == f, { feed = f }, { Text(f.label) }) }
+                        }
+                    }
+                }
+                error?.let { e -> item(span = StaggeredGridItemSpan.FullLine) {
+                    Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(e, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton({ reload++ }) { Text("Try again") }
+                    }
+                } }
+                if (!loading && error == null && posts.isEmpty()) item(span = StaggeredGridItemSpan.FullLine) {
+                    Text("Nothing here yet. Post your artwork from the Studio: Actions → Share → Post to Gallery.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
+                }
+                items(posts, key = { it.id }) { p -> PostTile(p, p.id in liked) { open = p } }
+                if (loading && posts.isNotEmpty()) item(span = StaggeredGridItemSpan.FullLine) {
+                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp)) }
+                }
+            }
+        }
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) { SnackbarHost(snack); BannerAd() }
+    }
+
+    open?.let { p ->
+        PostDetail(backend, p, p.id in liked,
+            onLike = { on -> if (on) liked += p.id else liked -= p.id },
+            onBlocked = { uid -> blocked = blocked + uid; posts.removeAll { it.userId == uid }; open = null; scope.launch { snack.showSnackbar("Blocked. You won't see their art or comments.") } },
+            onReported = { scope.launch { snack.showSnackbar("Thanks — a moderator will review it.") } },
+            onDismiss = { open = null })
+    }
+    if (showMine) MyGallery(backend, onDismiss = { showMine = false; reload++ })
+}
+
+@Composable
+private fun PostTile(p: GalleryPost, liked: Boolean, onClick: () -> Unit) {
+    val img = netImage(p.thumbUrl, 400)
+    Column(Modifier.clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainer).clickable(onClickLabel = "Open ${p.title}", onClick = onClick)) {
+        Box(Modifier.fillMaxWidth().aspectRatio((p.width.toFloat() / p.height).coerceIn(0.5f, 2f)).background(Color.White)) {
+            img?.let { Image(it, p.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        }
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(p.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(p.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(TablerIcons.Heart, null, Modifier.size(14.dp), tint = if (liked) Color(0xFFF28B6B) else MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(" ${p.likes}", style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+/** Community rules; must be accepted (and age confirmed) before posting or commenting. */
+@Composable
+fun RulesDialog(onAccept: () -> Unit, onDismiss: () -> Unit) {
+    var age by remember { mutableStateOf(false) }
+    var agree by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Community rules") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            listOf(
+                "Share your own artwork only. No traced, stolen or AI-generated art presented as yours.",
+                "No sexual or explicit content, no gore, and nothing involving minors in a sexual way.",
+                "No harassment, bullying, hate speech or threats.",
+                "No spam, scams or advertising.",
+                "Every post is reviewed before it appears. Content reported by several people is hidden automatically.",
+                "Breaking these rules can get your posts removed and your account deleted.",
+            ).forEach { Text("•  $it", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 6.dp)) }
+            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(age, { age = it }); Text("I'm 13 or older") }
+            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(agree, { agree = it }); Text("I agree to these rules") }
+        }
+    }, confirmButton = { TextButton(onAccept, enabled = age && agree) { Text("Continue") } }, dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+}
+
+@Composable
+fun ReportDialog(what: String, onReport: (String) -> Unit, onDismiss: () -> Unit) {
+    var reason by remember { mutableStateOf<String?>(null) }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Report $what") }, text = {
+        Column { reportReasons.forEach { r ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { reason = r }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.RadioButton(reason == r, { reason = r }); Text(r)
+            }
+        } }
+    }, confirmButton = { TextButton({ reason?.let(onReport) }, enabled = reason != null) { Text("Report") } }, dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+}
+
+/** Runs [action] after making sure the user has accepted the rules (asks if not). */
+class RulesGate(private val backend: GalleryBackend) {
+    var asking by mutableStateOf<(() -> Unit)?>(null)
+    suspend fun run(action: () -> Unit) {
+        val me = backend.me()
+        if (me.acceptedTerms) action() else asking = action
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PostDetail(backend: GalleryBackend, post: GalleryPost, liked: Boolean, onLike: (Boolean) -> Unit, onBlocked: (String) -> Unit, onReported: () -> Unit, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val img = netImage(post.imageUrl, 1600)
+    val comments = remember { mutableStateListOf<GalleryComment>() }
+    var isLiked by remember { mutableStateOf(liked) }
+    var likes by remember { mutableIntStateOf(post.likes) }
+    var draft by remember { mutableStateOf("") }
+    var menu by remember { mutableStateOf(false) }
+    var reporting by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val gate = remember { RulesGate(backend) }
+    LaunchedEffect(post.id) { runCatching { comments.addAll(backend.comments(post.id)) } }
+
+    fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onFailure { message = it.message } }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().imePadding()) {
+                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onDismiss) { Icon(TablerIcons.X, "Close") }
+                    Column(Modifier.weight(1f)) {
+                        Text(post.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("by ${post.artist}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Box {
+                        IconButton({ menu = true }) { Icon(TablerIcons.DotsVertical, "More") }
+                        DropdownMenu(menu, { menu = false }) {
+                            if (post.allowBank && post.license != License.AllRights) DropdownMenuItem({ Text("Save to Image Bank") }, {
+                                menu = false
+                                scope.launch { NetImages.load(post.imageUrl, 2048)?.let { b -> Bank.get(ctx).import(b, "Gallery: ${post.title} by ${post.artist} (${post.license.label})"); message = "Saved to your Image Bank" } }
+                            })
+                            DropdownMenuItem({ Text("Report artwork") }, { menu = false; reporting = "post" to post.id })
+                            DropdownMenuItem({ Text("Report ${post.artist}") }, { menu = false; reporting = "user" to post.userId })
+                            DropdownMenuItem({ Text("Block ${post.artist}") }, { menu = false; act { backend.block(post.userId); onBlocked(post.userId) } })
+                        }
+                    }
+                }
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
+                    item {
+                        Box(Modifier.fillMaxWidth().aspectRatio((post.width.toFloat() / post.height).coerceIn(0.4f, 2.5f)).background(Color.White), contentAlignment = Alignment.Center) {
+                            img?.let { Image(it, post.title, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } ?: CircularProgressIndicator(Modifier.size(28.dp))
+                        }
+                    }
+                    item {
+                        Column(Modifier.padding(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton({ val on = !isLiked; isLiked = on; likes += if (on) 1 else -1; onLike(on); act { backend.like(post.id, on) } }) {
+                                    Icon(TablerIcons.Heart, null, tint = if (isLiked) Color(0xFFF28B6B) else MaterialTheme.colorScheme.onSurface)
+                                    Text("  $likes ${if (likes == 1) "like" else "likes"}")
+                                }
+                                Icon(TablerIcons.MessageCircle, null, Modifier.size(18.dp)); Text("  ${comments.size}")
+                            }
+                            if (post.description.isNotBlank()) Text(post.description, style = MaterialTheme.typography.bodyMedium)
+                            if (post.tags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { post.tags.forEach { Text("#$it", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge) } }
+                            Text(post.license.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                            Text("Comments", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 16.dp))
+                        }
+                    }
+                    items(comments, key = { it.id }) { c ->
+                        var cm by remember { mutableStateOf(false) }
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text(c.artist, style = MaterialTheme.typography.labelLarge)
+                                Text(c.body, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Box {
+                                IconButton({ cm = true }, Modifier.size(36.dp)) { Icon(TablerIcons.DotsVertical, "Comment options", Modifier.size(18.dp)) }
+                                DropdownMenu(cm, { cm = false }) {
+                                    DropdownMenuItem({ Text("Report comment") }, { cm = false; reporting = "comment" to c.id })
+                                    DropdownMenuItem({ Text("Block ${c.artist}") }, { cm = false; act { backend.block(c.userId); comments.removeAll { it.userId == c.userId } } })
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(draft, { draft = it.take(500) }, Modifier.weight(1f), placeholder = { Text("Say something kind…") }, maxLines = 3)
+                    TextButton({
+                        val text = draft.trim()
+                        act { gate.run { act { backend.comment(post.id, text); draft = ""; comments.clear(); comments.addAll(backend.comments(post.id)) } } }
+                    }, enabled = draft.isNotBlank()) { Text("Send") }
+                }
+            }
+        }
+        reporting?.let { (type, id) ->
+            ReportDialog(when (type) { "post" -> "artwork"; "comment" -> "comment"; else -> "artist" }, { reason -> reporting = null; act { backend.report(type, id, reason); onReported() } }) { reporting = null }
+        }
+        gate.asking?.let { pending -> RulesDialog({ gate.asking = null; act { backend.acceptTerms(); pending() } }) { gate.asking = null } }
+        message?.let { m -> AlertDialog({ message = null }, confirmButton = { TextButton({ message = null }) { Text("OK") } }, text = { Text(m) }) }
+    }
+}
+
+@Composable
+private fun MyGallery(backend: GalleryBackend, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var me by remember { mutableStateOf<MyProfile?>(null) }
+    val mine = remember { mutableStateListOf<GalleryPost>() }
+    var blocked by remember { mutableStateOf(emptySet<String>()) }
+    var name by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var deletePost by remember { mutableStateOf<GalleryPost?>(null) }
+    LaunchedEffect(Unit) {
+        runCatching { me = backend.me(); name = me!!.displayName; mine.addAll(backend.myPosts()); blocked = backend.blocked() }.onFailure { error = it.message }
+    }
+    fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onFailure { error = it.message } }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("My gallery", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                    IconButton(onDismiss) { Icon(TablerIcons.X, "Close") }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(name, { name = it.take(40) }, label = { Text("Display name") }, singleLine = true, modifier = Modifier.weight(1f))
+                    TextButton({ act { backend.setDisplayName(name) } }, enabled = name.isNotBlank() && name != me?.displayName) { Text("Save") }
+                }
+                Text("Your posts", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
+                if (mine.isEmpty()) Text("You haven't posted yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                mine.forEach { p ->
+                    val thumb = netImage(p.thumbUrl, 200)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(Color.White)) { thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } }
+                        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                            Text(p.title, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                            Text(when (p.status) { PostStatus.Pending -> "Waiting for review"; PostStatus.Approved -> "Live · ${p.likes} likes"; PostStatus.Rejected -> "Not approved"; PostStatus.Hidden -> "Hidden after reports" },
+                                style = MaterialTheme.typography.bodySmall, color = if (p.status == PostStatus.Approved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton({ deletePost = p }) { Text("Delete") }
+                    }
+                }
+                if (blocked.isNotEmpty()) {
+                    Text("Blocked artists", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
+                    blocked.forEach { b -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Artist ${b.take(4)}", modifier = Modifier.weight(1f)); TextButton({ act { backend.unblock(b); blocked = blocked - b } }) { Text("Unblock") }
+                    } }
+                }
+                Spacer(Modifier.height(24.dp))
+                TextButton({ confirmDelete = true }) { Text("Delete my gallery account", color = MaterialTheme.colorScheme.error) }
+                Text("Removes your profile, posts, comments and likes from the server. Artwork on your device is not affected.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        deletePost?.let { p -> AlertDialog({ deletePost = null }, title = { Text("Delete “${p.title}”?") },
+            confirmButton = { TextButton({ deletePost = null; act { backend.deletePost(p); mine.remove(p) } }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton({ deletePost = null }) { Text("Cancel") } }) }
+        if (confirmDelete) AlertDialog({ confirmDelete = false }, title = { Text("Delete your gallery account?") },
+            text = { Text("Everything you've shared will be removed. This can't be undone.") },
+            confirmButton = { TextButton({ confirmDelete = false; act { backend.deleteAccount(); onDismiss() } }) { Text("Delete account", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel") } })
+    }
+}
+
+/** Posting flow used by the Studio. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PostToGalleryDialog(backend: GalleryBackend, artwork: Bitmap, defaultTitle: String, onDone: (String) -> Unit, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var title by remember { mutableStateOf(defaultTitle.take(80)) }
+    var desc by remember { mutableStateOf("") }
+    var tags by remember { mutableStateOf("") }
+    var license by remember { mutableStateOf(License.AllRights) }
+    var allowBank by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val gate = remember { RulesGate(backend) }
+    val preview = remember(artwork) { artwork.asImageBitmap() }
+    fun publish() {
+        busy = true; error = null
+        scope.launch {
+            runCatching {
+                gate.run {
+                    scope.launch {
+                        runCatching {
+                            val (img, w, h) = artwork.jpeg(2048)
+                            val (th, _, _) = artwork.jpeg(512, 85)
+                            backend.publish(img, th, w, h, title.trim(), desc.trim(), tags.split(',', ' ', '#').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct(), license, allowBank)
+                        }.onSuccess { onDone("Posted! It'll appear in the gallery once it's reviewed.") }.onFailure { error = it.message; busy = false }
+                    }
+                }
+            }.onFailure { error = it.message; busy = false }
+        }
+    }
+    AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, title = { Text("Post to Silpa Gallery") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Box(Modifier.fillMaxWidth().heightIn(max = 220.dp).aspectRatio((artwork.width.toFloat() / artwork.height).coerceIn(0.5f, 2f)).clip(RoundedCornerShape(12.dp)).background(Color.White)) {
+                Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            }
+            OutlinedTextField(title, { title = it.take(80) }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(desc, { desc = it.take(1000) }, label = { Text("Description (optional)") }, maxLines = 4, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(tags, { tags = it }, label = { Text("Tags, e.g. anime, portrait") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Text("License", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { License.entries.forEach { l -> FilterChip(license == l, { license = l; if (l == License.AllRights) allowBank = false }, { Text(l.label) }) } }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Let others save it to their Image Bank", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(allowBank, { allowBank = it }, enabled = license != License.AllRights)
+            }
+            Text("Posts are reviewed before they appear.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }, confirmButton = {
+        if (busy) CircularProgressIndicator(Modifier.size(24.dp))
+        else SilpaButton("Post", { publish() }, palette = SilpaSkeuo.Cobalt, enabled = title.isNotBlank())
+    }, dismissButton = { TextButton(onDismiss, enabled = !busy) { Text("Cancel") } })
+    gate.asking?.let { pending -> RulesDialog({ gate.asking = null; scope.launch { runCatching { backend.acceptTerms(); pending() }.onFailure { error = it.message; busy = false } } }) { gate.asking = null; busy = false } }
+}

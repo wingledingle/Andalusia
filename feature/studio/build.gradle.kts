@@ -23,6 +23,7 @@ dependencies {
     implementation(project(":core:design"))
     implementation(project(":engine"))
     implementation(project(":ml"))
+    implementation(project(":feature:gallery"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

@@ -20,10 +20,12 @@ import com.silpa.feature.studio.StudioScreen
 import compose.icons.TablerIcons
 import compose.icons.tablericons.Home
 import compose.icons.tablericons.Photo
+import compose.icons.tablericons.LayoutGrid
 
 private enum class TopLevel(val label: String, val icon: ImageVector) {
     Home("Home", TablerIcons.Home),
     Bank("Image Bank", TablerIcons.Photo),
+    Gallery("Gallery", TablerIcons.LayoutGrid),
 }
 
 @Composable
@@ -36,7 +38,7 @@ fun SilpaApp(incoming: List<Uri>, onIncomingHandled: () -> Unit) {
             // Bottom bar on phones, navigation rail on tablets/foldables (window size class driven).
             NavigationSuiteScaffold(
                 navigationSuiteItems = {
-                    TopLevel.entries.forEach { t ->
+                    TopLevel.entries.filter { it != TopLevel.Gallery || com.silpa.feature.gallery.Gallery.configured }.forEach { t ->
                         item(selected = t == tab, onClick = { tab = t }, icon = { Icon(t.icon, contentDescription = null) }, label = { Text(t.label) })
                     }
                 },
@@ -44,6 +46,7 @@ fun SilpaApp(incoming: List<Uri>, onIncomingHandled: () -> Unit) {
                 when (tab) {
                     TopLevel.Home -> HomeScreen(brandMark = R.drawable.silpa_mark, onOpenProject = { id -> nav.navigate("studio/$id") })
                     TopLevel.Bank -> BankScreen(incoming = incoming, onIncomingHandled = onIncomingHandled)
+                    TopLevel.Gallery -> com.silpa.feature.gallery.Gallery.backend?.let { com.silpa.feature.gallery.GalleryScreen(it) }
                 }
             }
         }

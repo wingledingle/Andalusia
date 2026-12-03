@@ -17,6 +17,8 @@ val releaseProps = Properties().apply {
     rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 val admobAppId = releaseProps.getProperty("admobAppId") ?: "ca-app-pub-3940256099942544~3347511713"
+val supabaseUrl = releaseProps.getProperty("supabaseUrl") ?: ""
+val supabaseAnonKey = releaseProps.getProperty("supabaseAnonKey") ?: ""
 val admobBannerId = releaseProps.getProperty("admobBannerId") ?: "ca-app-pub-3940256099942544/9214589741"
 
 android {
@@ -27,10 +29,12 @@ android {
         applicationId = "com.silpa.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 104
-        versionName = "1.0.4"
+        versionCode = 105
+        versionName = "1.1.0"
         manifestPlaceholders["admobAppId"] = admobAppId
         buildConfigField("String", "ADMOB_BANNER_ID", "\"$admobBannerId\"")
+        buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
     }
 
     signingConfigs {
@@ -75,6 +79,7 @@ dependencies {
     implementation(project(":feature:home"))
     implementation(project(":feature:studio"))
     implementation(project(":feature:bank"))
+    implementation(project(":feature:gallery"))
     implementation(project(":engine"))
     implementation(project(":ml"))
     implementation(project(":monetization"))
