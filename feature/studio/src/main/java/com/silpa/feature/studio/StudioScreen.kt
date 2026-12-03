@@ -110,6 +110,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import compose.icons.tablericons.Photo
 import compose.icons.tablericons.Wand
+import compose.icons.tablericons.Book
+import compose.icons.tablericons.ChevronUp
+import compose.icons.tablericons.ChevronDown
+import compose.icons.tablericons.Pin
+import compose.icons.tablericons.PinnedOff
+import androidx.compose.runtime.CompositionLocalProvider
 import io.github.skeuocompose.SkeuoOrientation
 import io.github.skeuocompose.SkeuoPalettes
 import io.github.skeuocompose.SkeuoSlider
@@ -175,16 +181,28 @@ fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = vi
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF2A2B2F))
         .focusRequester(focus).focusable()
         .onPreviewKeyEvent { e -> handleShortcut(vm, canvasView, e) }) {
-        val wide = maxWidth >= 840.dp
         val doc = vm.doc
+        val dockable = maxWidth >= 1000.dp
+        val dockW = if (dockable && vm.docked.isNotEmpty() && !vm.fullscreen && doc != null) 340.dp else 0.dp
+        val areaW = maxWidth - dockW
+        val wide = areaW >= 720.dp || maxWidth >= 840.dp && dockW == 0.dp
+        Box(Modifier.fillMaxSize().padding(start = if (vm.leftHanded) dockW else 0.dp, end = if (vm.leftHanded) 0.dp else dockW)) {
         if (doc != null) {
             AndroidView(
-                factory = { ctx -> CanvasView(ctx, vm) { vm.fullscreen = !vm.fullscreen }.also { canvasView = it } },
+                factory = { ctx ->
+                    val cv = CanvasView(ctx, vm) { vm.fullscreen = !vm.fullscreen }.also { canvasView = it }
+                    android.widget.FrameLayout(ctx).apply {
+                        addView(cv)
+                        // Front-buffered wet ink sits above the canvas; it never takes touches.
+                        runCatching { InkLayer(ctx) }.getOrNull()?.takeIf { it.available }?.let { il -> addView(il); cv.ink = il }
+                    }
+                },
+                onRelease = { (it as? android.widget.FrameLayout)?.let { fl -> (0 until fl.childCount).map(fl::getChildAt).filterIsInstance<InkLayer>().forEach(InkLayer::release) } },
                 modifier = Modifier.fillMaxSize(),
                 update = { v ->
                     // Read the state the canvas depends on so changes trigger a redraw.
-                    vm.revision; vm.tool; vm.symmetry; vm.guides; vm.selectionVersion; vm.colorBlind; vm.corners; vm.floating; vm.playFrame
-                    v.invalidate()
+                    vm.revision; vm.tool; vm.symmetry; vm.guides; vm.selectionVersion; vm.colorBlind; vm.corners; vm.floating; vm.playFrame; vm.meshVersion; vm.transformMode; vm.showLatency
+                    canvasView?.invalidate()
                 },
             )
         }
@@ -210,18 +228,36 @@ fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = vi
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
                     ContextBar(vm, compact = !wide)
                     if (doc.animation.enabled) Timeline(vm)
-                    if (!wide) ToolRail(vm, vertical = false, available = this@BoxWithConstraints.maxWidth - 16.dp)
+                    if (!wide) ToolRail(vm, vertical = false, available = areaW - 16.dp)
                 }
 
                 val panelMod = if (wide) Modifier.align(if (vm.leftHanded) Alignment.TopStart else Alignment.TopEnd).padding(top = 64.dp).width(380.dp).fillMaxHeight(0.86f)
                 else Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.62f)
                 AnimatedVisibility(
-                    visible = vm.panel != Panel.None,
+                    visible = vm.panel != Panel.None && vm.panel !in (if (dockW > 0.dp) vm.docked else emptyList()),
                     enter = if (wide) slideInHorizontally { it / 2 } + fadeIn() else slideInVertically { it } + fadeIn(),
                     exit = if (wide) slideOutHorizontally { it / 2 } + fadeOut() else slideOutVertically { it } + fadeOut(),
                     modifier = panelMod,
                 ) {
-                    PanelHost(vm, canvasView, share)
+                    CompositionLocalProvider(LocalDock provides DockCtl(false, if (dockable) ({ vm.dock(vm.panel) }) else null)) {
+                        PanelHost(vm, canvasView, share)
+                    }
+                }
+            }
+        }
+        }
+        if (dockW > 0.dp) {
+            Column(
+                Modifier.align(if (vm.leftHanded) Alignment.CenterStart else Alignment.CenterEnd).width(dockW).fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest).safeDrawingPadding().padding(Spacing.s),
+                verticalArrangement = Arrangement.spacedBy(Spacing.s),
+            ) {
+                vm.docked.forEach { p ->
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        CompositionLocalProvider(LocalDock provides DockCtl(true, { vm.undock(p) }, up = { vm.moveDocked(p, true) }, down = { vm.moveDocked(p, false) })) {
+                            PanelContent(vm, p, canvasView, share) { vm.undock(p) }
+                        }
+                    }
                 }
             }
         }
@@ -290,6 +326,7 @@ private fun TopRail(vm: StudioViewModel, wide: Boolean, onBack: () -> Unit, modi
         SkeuoRail {
             SkeuoToolKey(TablerIcons.ArrowLeft, "Back to gallery", false, onBack)
             SkeuoToolKey(TablerIcons.Wand, "Actions", vm.panel == Panel.Actions, { vm.panel = if (vm.panel == Panel.Actions) Panel.None else Panel.Actions })
+            if (vm.doc?.book != null) SkeuoToolKey(TablerIcons.Book, "Pages", vm.panel == Panel.Pages, { vm.panel = if (vm.panel == Panel.Pages) Panel.None else Panel.Pages })
         }
         SkeuoRail {
             BrushPill(vm)
@@ -432,9 +469,28 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
                         TextButton(vm::fillSelected) { Text("Fill") }
                         TextButton(vm::clearSelected) { Text("Clear") }
                     }
-                    Tool.Transform -> {
-                        TransformMode.entries.forEach { m -> FilterChip(vm.transformMode == m, { vm.transformMode = m }, { Text(m.label) }) }
+                    Tool.Transform -> if (vm.activeIsVector) {
+                        Text(if (vm.selectedStroke == null) "Vector: tap a line to pick it. Drag moves, pinch scales and turns (all lines when none is picked)" else "Line picked",
+                            style = MaterialTheme.typography.labelMedium, modifier = Modifier.widthIn(max = 260.dp))
                         Divider()
+                        TextButton(vm::vectorRecolor) { Text("Use colour") }
+                        TextButton(vm::vectorRebrush) { Text("Use brush") }
+                        TextButton({ vm.vectorWidth(1.25f) }) { Text("Thicker") }
+                        TextButton({ vm.vectorWidth(0.8f) }) { Text("Thinner") }
+                        TextButton(vm::vectorSmooth) { Text("Smooth") }
+                        TextButton(vm::vectorDeleteSelected, enabled = vm.selectedStroke != null) { Text("Delete") }
+                        TextButton({ vm.selectedStroke = null }, enabled = vm.selectedStroke != null) { Text("Pick none") }
+                    } else {
+                        TransformMode.entries.forEach { m -> FilterChip(vm.transformMode == m, { vm.chooseTransformMode(m) }, { Text(m.label) }) }
+                        Divider()
+                        if (vm.transformMode == TransformMode.Liquify) {
+                            com.silpa.engine.LiquifyKind.entries.forEach { k -> FilterChip(vm.liquifyKind == k, { vm.liquifyKind = k }, { Text(k.label) }) }
+                            Text("Size", style = MaterialTheme.typography.labelMedium)
+                            Slider(vm.liquifySize, { vm.liquifySize = it }, Modifier.width(120.dp), valueRange = 10f..600f, onValueChangeFinished = vm::saveLiquifyPrefs)
+                            Text("Strength", style = MaterialTheme.typography.labelMedium)
+                            Slider(vm.liquifyStrength, { vm.liquifyStrength = it }, Modifier.width(120.dp), valueRange = 0.05f..1f, onValueChangeFinished = vm::saveLiquifyPrefs)
+                            Divider()
+                        }
                         TextButton({ vm.flip(true) }) { Text("Flip H") }
                         TextButton({ vm.flip(false) }) { Text("Flip V") }
                         TextButton(vm::rotate90) { Text("Rotate 90°") }
@@ -497,31 +553,48 @@ private fun Divider() = Box(Modifier.width(1.dp).height(28.dp).background(Materi
 
 @Composable
 fun PanelSurface(title: String, onClose: () -> Unit, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
+    val dock = LocalDock.current
     Surface(
-        shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, shadowElevation = 16.dp, tonalElevation = 2.dp,
+        shape = RoundedCornerShape(if (dock.docked) 16.dp else 24.dp), color = MaterialTheme.colorScheme.surfaceContainer,
+        shadowElevation = if (dock.docked) 0.dp else 16.dp, tonalElevation = 2.dp,
         modifier = Modifier.fillMaxSize(),
     ) {
         Column {
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 actions()
-                TextButton(onClose) { Text("Done") }
+                if (dock.docked) {
+                    dock.up?.let { IconButton(it) { Icon(TablerIcons.ChevronUp, "Move panel up") } }
+                    dock.down?.let { IconButton(it) { Icon(TablerIcons.ChevronDown, "Move panel down") } }
+                    dock.toggle?.let { IconButton(it) { Icon(TablerIcons.PinnedOff, "Undock panel") } }
+                } else {
+                    dock.toggle?.let { IconButton(it) { Icon(TablerIcons.Pin, "Dock panel to the side") } }
+                    TextButton(onClose) { Text("Done") }
+                }
             }
             Box(Modifier.weight(1f)) { content() }
         }
     }
 }
 
+/** Whether the panel being shown sits in the side dock, and how to dock/undock/reorder it. */
+class DockCtl(val docked: Boolean, val toggle: (() -> Unit)?, val up: (() -> Unit)? = null, val down: (() -> Unit)? = null)
+val LocalDock = androidx.compose.runtime.staticCompositionLocalOf { DockCtl(false, null) }
+
 @Composable
-private fun PanelHost(vm: StudioViewModel, canvasView: CanvasView?, share: (java.io.File, String) -> Unit) {
-    val close = { vm.panel = Panel.None }
-    when (vm.panel) {
+private fun PanelHost(vm: StudioViewModel, canvasView: CanvasView?, share: (java.io.File, String) -> Unit) =
+    PanelContent(vm, vm.panel, canvasView, share) { vm.panel = Panel.None }
+
+@Composable
+private fun PanelContent(vm: StudioViewModel, which: Panel, canvasView: CanvasView?, share: (java.io.File, String) -> Unit, close: () -> Unit) {
+    when (which) {
         Panel.Brushes -> BrushesPanel(vm, close)
         Panel.BrushStudio -> BrushStudioPanel(vm, close)
         Panel.Color -> ColorPanel(vm, close)
         Panel.Layers -> LayersPanel(vm, close)
         Panel.Actions -> ActionsPanel(vm, canvasView, share, close)
         Panel.Bank -> StudioBankPanel(vm, close)
+        Panel.Pages -> PagesPanel(vm, share, close)
         Panel.None -> Box(Modifier.heightIn(min = 1.dp))
     }
 }

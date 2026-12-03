@@ -5,7 +5,8 @@ the Gallery tab and "Post to Gallery" only appear when the keys below are presen
 
 ## Set up (about 10 minutes)
 1. Create a project at supabase.com (free tier is fine). Pick a region near your users.
-2. **SQL Editor → New query**: paste `supabase/migrations/0001_gallery.sql`, run it.
+2. **SQL Editor → New query**: paste `supabase/migrations/0001_gallery.sql`, run it. Then do the same with
+   `supabase/migrations/0002_social.sql` (follows, collections, featured posts, timelapses, tag search).
 3. **Authentication → Sign In / Providers**: turn on **Allow anonymous sign-ins**
    (people get a private account the first time they like, comment or post; no email needed).
 4. **Project Settings → API**: copy the **Project URL** and the **anon public** key into
@@ -26,6 +27,7 @@ Every new post starts as **pending** and is invisible to everyone except its aut
   ```sql
   update posts set status = 'approved' where id = '...';
   ```
+- **Featured feed:** set `featured` to `true` on an approved post to show it in Featured.
 - Reports are in the `reports` table. Three reports automatically hide a post or comment;
   review and either restore it (`status = 'approved'`) or delete it.
 - To ban someone, delete their user in **Authentication → Users** (their posts, comments and
@@ -37,6 +39,8 @@ Check the queue regularly. Play expects ongoing moderation and responsiveness to
 `test/` contains a stand-in for Supabase's auth/storage schemas and behavioural tests:
 ```
 createdb silpa_test
-psql -d silpa_test -f test/supabase_stub.sql -f supabase/migrations/0001_gallery.sql -f test/scenarios.sql
+psql -d silpa_test -f test/supabase_stub.sql -f supabase/migrations/0001_gallery.sql -f supabase/migrations/0002_social.sql -f test/scenarios.sql
+# social features, on a fresh database:
+psql -d silpa_social -f test/supabase_stub.sql -f supabase/migrations/0001_gallery.sql -f supabase/migrations/0002_social.sql -f test/scenarios_social.sql
 ```
 It ends with `ALL GALLERY SCENARIOS PASSED`.

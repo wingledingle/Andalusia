@@ -225,6 +225,11 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.m), contentPadding = PaddingValues(vertical = 8.dp)) {
                         item { PaperSheet("Custom", "Any size", 1f, highlighted = true) { showCustom = true } }
                         items(presets, key = { it.name }) { p -> PaperSheet(p.name, "${p.width} × ${p.height}", p.width.toFloat() / p.height) { create(p.width, p.height, p.name) } }
+                        item {
+                            PaperSheet("Comic book", "4 pages · add more", 3307f / 4677) {
+                                scope.launch { val id = withContext(Dispatchers.IO) { store.createBook("Comic book", 3307, 4677, 4) }; onOpenProject(id) }
+                            }
+                        }
                     }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -237,12 +242,19 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
                         }
                     }
                 }
-                item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle(if (projects.isEmpty()) "Your gallery" else "Your gallery · ${projects.size}") }
-                if (projects.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyGallery() }
-                items(projects, key = { it.id }) { p ->
+                // Comic books show as one card (their first page); single artworks as themselves.
+                val entries = (projects.filter { it.book == null }.map { it to 0 } +
+                    projects.filter { it.book != null }.groupBy { it.book }.values.map { pg -> pg.minBy { it.page }.copy(modified = pg.maxOf { it.modified }) to pg.size })
+                    .sortedByDescending { it.first.modified }
+                item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle(if (entries.isEmpty()) "Your gallery" else "Your gallery · ${entries.size}") }
+                if (entries.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyGallery() }
+                items(entries, key = { it.first.id }) { (p, pages) ->
                     Box {
-                        ProjectCard(p, onClick = { onOpenProject(p.id) }, onLongClick = { menuFor = p })
-                        DropdownMenu(menuFor?.id == p.id, { menuFor = null }) {
+                        ProjectCard(p, pages, onClick = { onOpenProject(p.id) }, onLongClick = { menuFor = p })
+                        if (pages > 0) DropdownMenu(menuFor?.id == p.id, { menuFor = null }) {
+                            DropdownMenuItem({ Text("Rename book") }, { renameFor = p; menuFor = null })
+                            DropdownMenuItem({ Text("Delete book", color = MaterialTheme.colorScheme.error) }, { deleteFor = p; menuFor = null })
+                        } else DropdownMenu(menuFor?.id == p.id, { menuFor = null }) {
                             DropdownMenuItem({ Text("Rename") }, { renameFor = p; menuFor = null })
                             DropdownMenuItem({ Text("Duplicate") }, { menuFor = null; scope.launch { withContext(Dispatchers.IO) { store.duplicate(p.id) }; refresh++ } })
                             DropdownMenuItem({ Text("Share .silpa") }, {
@@ -272,14 +284,15 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
     if (showCustom) CustomCanvasDialog({ showCustom = false }) { w, h -> showCustom = false; create(w, h, "Untitled") }
     if (showPro) ProDialog { showPro = false }
     renameFor?.let { p ->
-        var name by remember { mutableStateOf(p.name) }
+        var name by remember { mutableStateOf(if (p.book != null) p.bookName else p.name) }
         AlertDialog({ renameFor = null }, title = { Text("Rename") }, text = { OutlinedTextField(name, { name = it }, singleLine = true) },
-            confirmButton = { TextButton({ scope.launch { withContext(Dispatchers.IO) { store.rename(p.id, name.ifBlank { "Untitled" }) }; refresh++ }; renameFor = null }) { Text("Rename") } },
+            confirmButton = { TextButton({ scope.launch { withContext(Dispatchers.IO) { val n = name.ifBlank { "Untitled" }; p.book?.let { store.renameBook(it, n) } ?: store.rename(p.id, n) }; refresh++ }; renameFor = null }) { Text("Rename") } },
             dismissButton = { TextButton({ renameFor = null }) { Text("Cancel") } })
     }
     deleteFor?.let { p ->
-        AlertDialog({ deleteFor = null }, title = { Text("Delete “${p.name}”?") }, text = { Text("This can't be undone. Export a .silpa copy first if you might want it back.") },
-            confirmButton = { TextButton({ scope.launch { withContext(Dispatchers.IO) { store.delete(p.id) }; refresh++ }; deleteFor = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+        AlertDialog({ deleteFor = null }, title = { Text(if (p.book != null) "Delete the book “${p.bookName}” and all its pages?" else "Delete “${p.name}”?") },
+            text = { Text("This can't be undone. Export a copy first if you might want it back.") },
+            confirmButton = { TextButton({ scope.launch { withContext(Dispatchers.IO) { p.book?.let { store.deleteBook(it) } ?: store.delete(p.id) }; refresh++ }; deleteFor = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ deleteFor = null }) { Text("Cancel") } })
     }
 }
@@ -345,15 +358,15 @@ private fun PaperSheet(title: String, subtitle: String, aspect: Float, highlight
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ProjectCard(p: ProjectInfo, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun ProjectCard(p: ProjectInfo, pages: Int, onClick: () -> Unit, onLongClick: () -> Unit) {
     val img by produceState<ImageBitmap?>(null, p.id, p.modified) { value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(p.thumb.path)?.asImageBitmap() } }
     Column(Modifier.clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainer).combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).padding(10.dp).shadow(6.dp, RoundedCornerShape(6.dp)).clip(RoundedCornerShape(6.dp)).background(Color.White), contentAlignment = Alignment.Center) {
             img?.let { Image(it, p.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
         }
         Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-            Text(p.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${p.width}×${p.height} · ${DateFormat.getDateInstance(DateFormat.SHORT).format(Date(p.modified))}${if (p.animation) " · anim" else ""}",
+            Text(if (pages > 0) p.bookName.ifBlank { "Comic" } else p.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${if (pages > 0) "$pages pages" else "${p.width}×${p.height}"} · ${DateFormat.getDateInstance(DateFormat.SHORT).format(Date(p.modified))}${if (p.animation) " · anim" else ""}",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
     }

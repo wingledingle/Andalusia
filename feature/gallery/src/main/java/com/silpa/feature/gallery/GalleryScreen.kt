@@ -87,6 +87,14 @@ import compose.icons.tablericons.Heart
 import compose.icons.tablericons.MessageCircle
 import compose.icons.tablericons.User
 import compose.icons.tablericons.X
+import compose.icons.tablericons.Search
+import compose.icons.tablericons.Star
+import compose.icons.tablericons.Bookmark
+import compose.icons.tablericons.PlayerPlay
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import kotlinx.coroutines.launch
 
 @Composable
@@ -101,6 +109,8 @@ fun GalleryScreen(backend: GalleryBackend, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val snack = remember { SnackbarHostState() }
     var feed by rememberSaveable { mutableStateOf(Feed.New) }
+    var tag by rememberSaveable { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
     val posts = remember { mutableStateListOf<GalleryPost>() }
     val liked = remember { mutableStateListOf<String>() }
     var blocked by remember { mutableStateOf(emptySet<String>()) }
@@ -117,7 +127,8 @@ fun GalleryScreen(backend: GalleryBackend, modifier: Modifier = Modifier) {
         loading = true; error = null
         runCatching {
             if (reset) { blocked = runCatching { backend.blocked() }.getOrDefault(blocked); end = false }
-            val page = backend.feed(feed, if (reset) 0 else posts.size, blocked)
+            val offset = if (reset) 0 else posts.size
+            val page = tag?.let { backend.tagged(it, offset, blocked) } ?: backend.feed(feed, offset, blocked)
             if (reset) posts.clear()
             posts += page.filter { p -> posts.none { it.id == p.id } }
             if (page.size < 30) end = true
@@ -126,7 +137,7 @@ fun GalleryScreen(backend: GalleryBackend, modifier: Modifier = Modifier) {
         loading = false
     }
 
-    LaunchedEffect(feed, reload) { loadMore(reset = true) }
+    LaunchedEffect(feed, reload, tag) { loadMore(reset = true) }
     val nearEnd by remember { derivedStateOf { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= posts.size - 6 } }
     LaunchedEffect(nearEnd, posts.size) { if (nearEnd && !end && posts.isNotEmpty()) loadMore(reset = false) }
 
@@ -146,8 +157,14 @@ fun GalleryScreen(backend: GalleryBackend, modifier: Modifier = Modifier) {
                             }
                             IconButton({ showMine = true }) { Icon(TablerIcons.User, "My gallery") }
                         }
-                        Row(Modifier.padding(vertical = Spacing.s), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Feed.entries.forEach { f -> FilterChip(feed == f, { feed = f }, { Text(f.label) }) }
+                        OutlinedTextField(query, { query = it.take(30) }, Modifier.fillMaxWidth().padding(top = Spacing.s), singleLine = true,
+                            placeholder = { Text("Search tags, e.g. anime") }, leadingIcon = { Icon(TablerIcons.Search, null) },
+                            trailingIcon = { if (query.isNotEmpty() || tag != null) IconButton({ query = ""; tag = null }) { Icon(TablerIcons.X, "Clear search") } },
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { tag = query.trim().removePrefix("#").lowercase().ifBlank { null } }))
+                        Row(Modifier.padding(vertical = Spacing.s).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            tag?.let { t -> FilterChip(true, { tag = null; query = "" }, { Text("#$t  ✕") }) }
+                            Feed.entries.forEach { f -> FilterChip(tag == null && feed == f, { tag = null; feed = f }, { Text(f.label) }) }
                         }
                     }
                 }
@@ -158,7 +175,12 @@ fun GalleryScreen(backend: GalleryBackend, modifier: Modifier = Modifier) {
                     }
                 } }
                 if (!loading && error == null && posts.isEmpty()) item(span = StaggeredGridItemSpan.FullLine) {
-                    Text("Nothing here yet. Post your artwork from the Studio: Actions → Share → Post to Gallery.",
+                    Text(when {
+                        tag != null -> "No artwork tagged #$tag yet."
+                        feed == Feed.Following -> "Follow artists (open an artwork, then Follow) to see their new work here."
+                        feed == Feed.Featured -> "Nothing featured yet. Moderators pick standout work for this feed."
+                        else -> "Nothing here yet. Post your artwork from the Studio: Actions → Share → Post to Gallery."
+                    },
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
                 }
                 items(posts, key = { it.id }) { p -> PostTile(p, p.id in liked) { open = p } }
@@ -175,6 +197,7 @@ fun GalleryScreen(backend: GalleryBackend, modifier: Modifier = Modifier) {
             onLike = { on -> if (on) liked += p.id else liked -= p.id },
             onBlocked = { uid -> blocked = blocked + uid; posts.removeAll { it.userId == uid }; open = null; scope.launch { snack.showSnackbar("Blocked. You won't see their art or comments.") } },
             onReported = { scope.launch { snack.showSnackbar("Thanks — a moderator will review it.") } },
+            onTag = { t -> open = null; query = t; tag = t },
             onDismiss = { open = null })
     }
     if (showMine) MyGallery(backend, onDismiss = { showMine = false; reload++ })
@@ -192,6 +215,7 @@ private fun PostTile(p: GalleryPost, liked: Boolean, onClick: () -> Unit) {
                 Text(p.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(p.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (p.featured) Icon(TablerIcons.Star, "Featured", Modifier.size(14.dp).padding(end = 2.dp), tint = Color(0xFFE8B931))
             Icon(TablerIcons.Heart, null, Modifier.size(14.dp), tint = if (liked) Color(0xFFF28B6B) else MaterialTheme.colorScheme.onSurfaceVariant)
             Text(" ${p.likes}", style = MaterialTheme.typography.labelSmall)
         }
@@ -242,7 +266,8 @@ class RulesGate(private val backend: GalleryBackend) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PostDetail(backend: GalleryBackend, post: GalleryPost, liked: Boolean, onLike: (Boolean) -> Unit, onBlocked: (String) -> Unit, onReported: () -> Unit, onDismiss: () -> Unit) {
+private fun PostDetail(backend: GalleryBackend, post: GalleryPost, liked: Boolean, onLike: (Boolean) -> Unit, onBlocked: (String) -> Unit, onReported: () -> Unit,
+                       onTag: (String) -> Unit = {}, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val img = netImage(post.imageUrl, 1600)
@@ -254,7 +279,12 @@ private fun PostDetail(backend: GalleryBackend, post: GalleryPost, liked: Boolea
     var reporting by remember { mutableStateOf<Pair<String, String>?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     val gate = remember { RulesGate(backend) }
-    LaunchedEffect(post.id) { runCatching { comments.addAll(backend.comments(post.id)) } }
+    var following by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    LaunchedEffect(post.id) {
+        runCatching { comments.addAll(backend.comments(post.id)) }
+        if (backend.signedIn) runCatching { following = post.userId in backend.following() }
+    }
 
     fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onFailure { message = it.message } }
 
@@ -294,9 +324,21 @@ private fun PostDetail(backend: GalleryBackend, post: GalleryPost, liked: Boolea
                                     Text("  $likes ${if (likes == 1) "like" else "likes"}")
                                 }
                                 Icon(TablerIcons.MessageCircle, null, Modifier.size(18.dp)); Text("  ${comments.size}")
+                                Spacer(Modifier.weight(1f))
+                                TextButton({ saving = true }) { Icon(TablerIcons.Bookmark, null, Modifier.size(18.dp)); Text(" Save") }
+                                if (post.userId != (backend as? SupabaseBackend)?.myId) {
+                                    if (following) OutlinedButton({ following = false; act { backend.follow(post.userId, false) } }) { Text("Following") }
+                                    else Button({ following = true; act { backend.follow(post.userId, true) } }) { Text("Follow") }
+                                }
+                            }
+                            post.timelapseUrl?.let { url ->
+                                TextButton({
+                                    runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(android.net.Uri.parse(url), "video/mp4")) }
+                                        .onFailure { message = "No video player found to show the timelapse" }
+                                }) { Icon(TablerIcons.PlayerPlay, null, Modifier.size(18.dp)); Text(" Watch how it was drawn") }
                             }
                             if (post.description.isNotBlank()) Text(post.description, style = MaterialTheme.typography.bodyMedium)
-                            if (post.tags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { post.tags.forEach { Text("#$it", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge) } }
+                            if (post.tags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { post.tags.forEach { t -> Text("#$t", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Show more #$t") { onTag(t) }.padding(4.dp)) } }
                             Text(post.license.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
                             Text("Comments", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 16.dp))
                         }
@@ -332,7 +374,42 @@ private fun PostDetail(backend: GalleryBackend, post: GalleryPost, liked: Boolea
         }
         gate.asking?.let { pending -> RulesDialog({ gate.asking = null; act { backend.acceptTerms(); pending() } }) { gate.asking = null } }
         message?.let { m -> AlertDialog({ message = null }, confirmButton = { TextButton({ message = null }) { Text("OK") } }, text = { Text(m) }) }
+        if (saving) CollectionPicker(backend, post, onDone = { m -> saving = false; message = m }) { saving = false }
     }
+}
+
+/** Save an artwork into one of your collections (or a new one). */
+@Composable
+private fun CollectionPicker(backend: GalleryBackend, post: GalleryPost, onDone: (String) -> Unit, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var list by remember { mutableStateOf<List<GalleryCollection>?>(null) }
+    var newName by remember { mutableStateOf("") }
+    var public by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { runCatching { list = backend.collections() }.onFailure { error = it.message; list = emptyList() } }
+    fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onFailure { error = it.message } }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Save to collection") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            when (val l = list) {
+                null -> CircularProgressIndicator(Modifier.size(24.dp))
+                else -> {
+                    if (l.isEmpty()) Text("No collections yet. Make one below.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    l.forEach { c ->
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { act { backend.addToCollection(c.id, post.id); onDone("Saved to “${c.name}”") } }.padding(vertical = 10.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(TablerIcons.Bookmark, null, Modifier.size(18.dp)); Spacer(Modifier.width(10.dp))
+                            Text(c.name, Modifier.weight(1f)); Text("${c.count}${if (c.isPublic) " · public" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            OutlinedTextField(newName, { newName = it.take(60) }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("New collection") })
+            Row(verticalAlignment = Alignment.CenterVertically) { Text("Anyone can see it", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Switch(public, { public = it }) }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }, confirmButton = {
+        TextButton({ act { val c = backend.createCollection(newName, public); backend.addToCollection(c.id, post.id); onDone("Saved to “${c.name}”") } }, enabled = newName.isNotBlank()) { Text("Create & save") }
+    }, dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
 }
 
 @Composable
@@ -345,9 +422,13 @@ private fun MyGallery(backend: GalleryBackend, onDismiss: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var deletePost by remember { mutableStateOf<GalleryPost?>(null) }
+    val collections = remember { mutableStateListOf<GalleryCollection>() }
+    var openCollection by remember { mutableStateOf<String?>(null) }
+    val collectionPosts = remember { mutableStateListOf<GalleryPost>() }
     LaunchedEffect(Unit) {
-        runCatching { me = backend.me(); name = me!!.displayName; mine.addAll(backend.myPosts()); blocked = backend.blocked() }.onFailure { error = it.message }
+        runCatching { me = backend.me(); name = me!!.displayName; mine.addAll(backend.myPosts()); blocked = backend.blocked(); collections.addAll(backend.collections()) }.onFailure { error = it.message }
     }
+    LaunchedEffect(openCollection) { collectionPosts.clear(); openCollection?.let { id -> runCatching { collectionPosts.addAll(backend.collectionPosts(id)) } } }
     fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onFailure { error = it.message } }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -375,6 +456,30 @@ private fun MyGallery(backend: GalleryBackend, onDismiss: () -> Unit) {
                         TextButton({ deletePost = p }) { Text("Delete") }
                     }
                 }
+                Text("Collections", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
+                if (collections.isEmpty()) Text("Save artworks you love from any post with Save.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                collections.forEach { c ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { openCollection = if (openCollection == c.id) null else c.id }.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(TablerIcons.Bookmark, null, Modifier.size(18.dp)); Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(c.name, style = MaterialTheme.typography.labelLarge)
+                            Text("${c.count} artworks · ${if (c.isPublic) "public" else "private"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton({ act { backend.deleteCollection(c.id); collections.remove(c); if (openCollection == c.id) openCollection = null } }) { Text("Delete") }
+                    }
+                    if (openCollection == c.id) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        collectionPosts.forEach { p ->
+                            val t = netImage(p.thumbUrl, 200)
+                            Box(Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)).background(Color.White)) {
+                                t?.let { Image(it, p.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                                IconButton({ act { backend.removeFromCollection(c.id, p.id); collectionPosts.remove(p) } }, Modifier.align(Alignment.TopEnd).size(28.dp)) {
+                                    Icon(TablerIcons.X, "Remove ${p.title}", Modifier.size(14.dp).background(Color(0x99000000), CircleShape), tint = Color.White)
+                                }
+                            }
+                        }
+                    }
+                }
                 if (blocked.isNotEmpty()) {
                     Text("Blocked artists", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
                     blocked.forEach { b -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -399,7 +504,9 @@ private fun MyGallery(backend: GalleryBackend, onDismiss: () -> Unit) {
 /** Posting flow used by the Studio. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PostToGalleryDialog(backend: GalleryBackend, artwork: Bitmap, defaultTitle: String, onDone: (String) -> Unit, onDismiss: () -> Unit) {
+fun PostToGalleryDialog(backend: GalleryBackend, artwork: Bitmap, defaultTitle: String, onDone: (String) -> Unit,
+                        timelapse: (suspend () -> ByteArray?)? = null, onDismiss: () -> Unit) {
+    var withTimelapse by remember { mutableStateOf(timelapse != null) }
     val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf(defaultTitle.take(80)) }
     var desc by remember { mutableStateOf("") }
@@ -419,7 +526,8 @@ fun PostToGalleryDialog(backend: GalleryBackend, artwork: Bitmap, defaultTitle: 
                         runCatching {
                             val (img, w, h) = artwork.jpeg(2048)
                             val (th, _, _) = artwork.jpeg(512, 85)
-                            backend.publish(img, th, w, h, title.trim(), desc.trim(), tags.split(',', ' ', '#').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct(), license, allowBank)
+                            val tl = if (withTimelapse) runCatching { timelapse?.invoke() }.getOrNull() else null
+                            backend.publish(img, th, w, h, title.trim(), desc.trim(), tags.split(',', ' ', '#').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct(), license, allowBank, tl)
                         }.onSuccess { onDone("Posted! It'll appear in the gallery once it's reviewed.") }.onFailure { error = it.message; busy = false }
                     }
                 }
@@ -439,6 +547,10 @@ fun PostToGalleryDialog(backend: GalleryBackend, artwork: Bitmap, defaultTitle: 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Let others save it to their Image Bank", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 Switch(allowBank, { allowBank = it }, enabled = license != License.AllRights)
+            }
+            if (timelapse != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Include a timelapse of how you drew it", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(withTimelapse, { withTimelapse = it })
             }
             Text("Posts are reviewed before they appear.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

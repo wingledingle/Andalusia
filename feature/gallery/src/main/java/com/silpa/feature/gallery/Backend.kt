@@ -19,7 +19,7 @@ import java.util.TimeZone
 import java.util.UUID
 
 enum class PostStatus { Pending, Approved, Rejected, Hidden }
-enum class Feed(val label: String) { New("New"), Top("Top this month") }
+enum class Feed(val label: String) { New("New"), Featured("Featured"), Top("Top this month"), Following("Following") }
 enum class License(val key: String, val label: String) {
     AllRights("all-rights-reserved", "All rights reserved"), CcBy("cc-by", "CC BY (credit me)"), Cc0("cc0", "CC0 (public domain)");
     companion object { fun of(k: String) = entries.firstOrNull { it.key == k } ?: AllRights }
@@ -29,10 +29,12 @@ data class GalleryPost(
     val id: String, val userId: String, val artist: String, val title: String, val description: String,
     val tags: List<String>, val license: License, val allowBank: Boolean, val imageUrl: String, val thumbUrl: String,
     val width: Int, val height: Int, val likes: Int, val comments: Int, val status: PostStatus, val createdAt: String,
+    val featured: Boolean = false, val timelapseUrl: String? = null,
 )
 
 data class GalleryComment(val id: String, val userId: String, val artist: String, val body: String, val createdAt: String)
 data class MyProfile(val id: String, val displayName: String, val acceptedTerms: Boolean)
+data class GalleryCollection(val id: String, val name: String, val isPublic: Boolean, val count: Int)
 
 class GalleryException(message: String) : Exception(message)
 
@@ -51,10 +53,23 @@ interface GalleryBackend {
     suspend fun block(userId: String)
     suspend fun unblock(userId: String)
     suspend fun blocked(): Set<String>
-    suspend fun publish(image: ByteArray, thumb: ByteArray, width: Int, height: Int, title: String, description: String, tags: List<String>, license: License, allowBank: Boolean)
+    suspend fun publish(image: ByteArray, thumb: ByteArray, width: Int, height: Int, title: String, description: String, tags: List<String>, license: License, allowBank: Boolean, timelapse: ByteArray? = null)
     suspend fun deletePost(post: GalleryPost)
     suspend fun deleteAccount()
     val signedIn: Boolean
+
+    // Social extras (defaults keep simple/offline backends working).
+    /** Approved posts carrying [tag]. */
+    suspend fun tagged(tag: String, offset: Int, blocked: Set<String>): List<GalleryPost> = emptyList()
+    /** Ids of artists I follow. */
+    suspend fun following(): Set<String> = emptySet()
+    suspend fun follow(userId: String, on: Boolean) {}
+    suspend fun collections(): List<GalleryCollection> = emptyList()
+    suspend fun createCollection(name: String, isPublic: Boolean): GalleryCollection = throw GalleryException("Collections aren't available")
+    suspend fun addToCollection(collectionId: String, postId: String) {}
+    suspend fun removeFromCollection(collectionId: String, postId: String) {}
+    suspend fun collectionPosts(collectionId: String): List<GalleryPost> = emptyList()
+    suspend fun deleteCollection(collectionId: String) {}
 }
 
 /** Holds the configured backend; null when the app was built without Supabase keys. */
@@ -83,6 +98,7 @@ class SupabaseBackend(context: Context, private val url: String, private val ano
     private var uid: String? = prefs.getString("uid", null)
 
     override val signedIn get() = uid != null
+    val myId get() = uid
 
     private fun save() = prefs.edit().putString("access", access).putString("refresh", refresh).putLong("expires", expires).putString("uid", uid).apply()
 
@@ -143,7 +159,7 @@ class SupabaseBackend(context: Context, private val url: String, private val ano
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
     private fun publicUrl(path: String) = "$url/storage/v1/object/public/artworks/$path"
-    private val select = "select=id,user_id,title,description,tags,license,allow_bank,image_path,thumb_path,width,height,like_count,comment_count,status,created_at,profiles(display_name)"
+    private val select = "select=id,user_id,title,description,tags,license,allow_bank,image_path,thumb_path,width,height,like_count,comment_count,status,created_at,featured,timelapse_path,profiles(display_name)"
 
     fun parsePosts(body: String): List<GalleryPost> = JSONArray(body).let { a -> (0 until a.length()).map { i -> parsePost(a.getJSONObject(i)) } }
 
@@ -154,12 +170,20 @@ class SupabaseBackend(context: Context, private val url: String, private val ano
         License.of(o.optString("license")), o.optBoolean("allow_bank"), publicUrl(o.getString("image_path")), publicUrl(o.getString("thumb_path")),
         o.optInt("width", 1), o.optInt("height", 1), o.optInt("like_count"), o.optInt("comment_count"),
         runCatching { PostStatus.valueOf(o.optString("status").replaceFirstChar { it.uppercase() }) }.getOrDefault(PostStatus.Pending), o.optString("created_at"),
+        o.optBoolean("featured"), o.optString("timelapse_path").takeIf { it.isNotBlank() && it != "null" }?.let(::publicUrl),
     )
 
     override suspend fun feed(feed: Feed, offset: Int, blocked: Set<String>) = withContext(Dispatchers.IO) {
-        val q = StringBuilder("/rest/v1/posts?$select&status=eq.approved&limit=30&offset=$offset")
-        if (blocked.isNotEmpty()) q.append("&user_id=not.in.(${blocked.joinToString(",")})")
+        val notBlocked = if (blocked.isNotEmpty()) "&user_id=not.in.(${blocked.joinToString(",")})" else ""
+        if (feed == Feed.Following) {
+            if (uid == null) return@withContext emptyList()
+            session()
+            return@withContext parsePosts(check(http("GET", "/rest/v1/rpc/following_feed?lim=30&off=$offset&$select$notBlocked")))
+        }
+        val q = StringBuilder("/rest/v1/posts?$select&status=eq.approved&limit=30&offset=$offset$notBlocked")
         when (feed) {
+            Feed.Following -> Unit
+            Feed.Featured -> q.append("&featured=eq.true&order=created_at.desc")
             Feed.New -> q.append("&order=created_at.desc")
             Feed.Top -> {
                 val since = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(System.currentTimeMillis() - 30L * 86_400_000))
@@ -168,6 +192,56 @@ class SupabaseBackend(context: Context, private val url: String, private val ano
         }
         parsePosts(check(http("GET", q.toString())))
     }
+
+    override suspend fun tagged(tag: String, offset: Int, blocked: Set<String>) = withContext(Dispatchers.IO) {
+        val t = tag.trim().removePrefix("#").lowercase().take(30).filter { it.isLetterOrDigit() || it == '-' || it == '_' || it == ' ' }
+        if (t.isBlank()) return@withContext emptyList()
+        val notBlocked = if (blocked.isNotEmpty()) "&user_id=not.in.(${blocked.joinToString(",")})" else ""
+        parsePosts(check(http("GET", "/rest/v1/posts?$select&status=eq.approved&tags=cs.${enc("{\"$t\"}")}&order=created_at.desc&limit=30&offset=$offset$notBlocked")))
+    }
+
+    override suspend fun following() = withContext(Dispatchers.IO) {
+        val me = uid ?: return@withContext emptySet()
+        session()
+        val a = JSONArray(check(http("GET", "/rest/v1/follows?select=followee&follower=eq.$me")))
+        (0 until a.length()).map { a.getJSONObject(it).getString("followee") }.toSet()
+    }
+
+    override suspend fun follow(userId: String, on: Boolean) { withContext(Dispatchers.IO) {
+        val me = session()
+        if (on) check(http("POST", "/rest/v1/follows", json(JSONObject().put("followee", userId)), prefer = "return=minimal,resolution=ignore-duplicates"))
+        else check(http("DELETE", "/rest/v1/follows?follower=eq.$me&followee=eq.$userId"))
+    } }
+
+    override suspend fun collections() = withContext(Dispatchers.IO) {
+        val me = uid ?: return@withContext emptyList()
+        session()
+        val a = JSONArray(check(http("GET", "/rest/v1/collections?select=id,name,is_public,collection_items(count)&user_id=eq.$me&order=created_at.desc")))
+        (0 until a.length()).map { i -> val o = a.getJSONObject(i)
+            GalleryCollection(o.getString("id"), o.getString("name"), o.optBoolean("is_public"), o.optJSONArray("collection_items")?.optJSONObject(0)?.optInt("count") ?: 0) }
+    }
+
+    override suspend fun createCollection(name: String, isPublic: Boolean) = withContext(Dispatchers.IO) {
+        session()
+        val a = JSONArray(check(http("POST", "/rest/v1/collections?select=id,name,is_public", json(JSONObject().put("name", name.trim().take(60)).put("is_public", isPublic)), prefer = "return=representation")))
+        val o = a.getJSONObject(0); GalleryCollection(o.getString("id"), o.getString("name"), o.optBoolean("is_public"), 0)
+    }
+
+    override suspend fun addToCollection(collectionId: String, postId: String) { withContext(Dispatchers.IO) {
+        session(); check(http("POST", "/rest/v1/collection_items", json(JSONObject().put("collection_id", collectionId).put("post_id", postId)), prefer = "return=minimal,resolution=ignore-duplicates"))
+    } }
+
+    override suspend fun removeFromCollection(collectionId: String, postId: String) { withContext(Dispatchers.IO) {
+        session(); check(http("DELETE", "/rest/v1/collection_items?collection_id=eq.$collectionId&post_id=eq.$postId"))
+    } }
+
+    override suspend fun collectionPosts(collectionId: String) = withContext(Dispatchers.IO) {
+        session()
+        val a = JSONArray(check(http("GET", "/rest/v1/collection_items?select=posts($select)&collection_id=eq.$collectionId&order=added_at.desc")))
+        (0 until a.length()).mapNotNull { a.getJSONObject(it).optJSONObject("posts")?.let(::parsePost) }
+    }
+
+    override suspend fun deleteCollection(collectionId: String) { withContext(Dispatchers.IO) { session(); check(http("DELETE", "/rest/v1/collections?id=eq.$collectionId")) } }
 
     override suspend fun myPosts() = withContext(Dispatchers.IO) {
         val me = session(); parsePosts(check(http("GET", "/rest/v1/posts?$select&user_id=eq.$me&order=created_at.desc")))
@@ -220,20 +294,22 @@ class SupabaseBackend(context: Context, private val url: String, private val ano
         (0 until a.length()).map { a.getJSONObject(it).getString("blocked") }.toSet()
     }
 
-    override suspend fun publish(image: ByteArray, thumb: ByteArray, width: Int, height: Int, title: String, description: String, tags: List<String>, license: License, allowBank: Boolean) { withContext(Dispatchers.IO) {
+    override suspend fun publish(image: ByteArray, thumb: ByteArray, width: Int, height: Int, title: String, description: String, tags: List<String>, license: License, allowBank: Boolean, timelapse: ByteArray?) { withContext(Dispatchers.IO) {
         val me = session(); val key = UUID.randomUUID().toString()
-        val img = "$me/$key.jpg"; val th = "$me/$key-thumb.jpg"
+        val img = "$me/$key.jpg"; val th = "$me/$key-thumb.jpg"; val tl = "$me/$key-timelapse.mp4"
         check(http("POST", "/storage/v1/object/artworks/$img", image, "image/jpeg"))
         check(http("POST", "/storage/v1/object/artworks/$th", thumb, "image/jpeg"))
+        if (timelapse != null) check(http("POST", "/storage/v1/object/artworks/$tl", timelapse, "video/mp4"))
         check(http("POST", "/rest/v1/posts", json(JSONObject().put("title", title.take(80)).put("description", description.take(1000))
             .put("tags", JSONArray(tags.take(10))).put("license", license.key).put("allow_bank", allowBank)
-            .put("image_path", img).put("thumb_path", th).put("width", width).put("height", height)), prefer = "return=minimal"))
+            .put("image_path", img).put("thumb_path", th).put("width", width).put("height", height)
+            .apply { if (timelapse != null) put("timelapse_path", tl) }), prefer = "return=minimal"))
     } }
 
     override suspend fun deletePost(post: GalleryPost) { withContext(Dispatchers.IO) {
         session()
         check(http("DELETE", "/rest/v1/posts?id=eq.${post.id}"))
-        val paths = listOf(post.imageUrl, post.thumbUrl).map { it.substringAfter("/public/artworks/") }
+        val paths = listOfNotNull(post.imageUrl, post.thumbUrl, post.timelapseUrl).map { it.substringAfter("/public/artworks/") }
         http("DELETE", "/storage/v1/object/artworks", json(JSONObject().put("prefixes", JSONArray(paths))))
     } }
 

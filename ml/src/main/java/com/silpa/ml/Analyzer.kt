@@ -9,6 +9,10 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.imageclassifier.ImageClassifier
 import com.google.mediapipe.tasks.vision.imageembedder.ImageEmbedder
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
+import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker
+import com.google.mediapipe.tasks.vision.imagesegmenter.ImageSegmenter
+import com.google.mediapipe.framework.image.ByteBufferExtractor
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -22,6 +26,8 @@ data class Analysis(
     val labels: List<String>,
     val embedding: FloatArray?,
     val faces: List<List<FacePart>>,
+    /** Hands found in the image (cut out as separate references). */
+    val hands: List<FacePart> = emptyList(),
     val palette: List<Int>,
     val colorNames: List<String>,
     val style: String,
@@ -52,6 +58,48 @@ class Analyzer(context: Context) {
             .setNumFaces(4).setMinFaceDetectionConfidence(0.45f).build())
     }.getOrNull()
 
+    private val handModel = if (!native) null else runCatching {
+        HandLandmarker.createFromOptions(context, HandLandmarker.HandLandmarkerOptions.builder()
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build())
+            .setNumHands(4).setMinHandDetectionConfidence(0.5f).build())
+    }.getOrNull()
+    private val poseModel = if (!native) null else runCatching {
+        PoseLandmarker.createFromOptions(context, PoseLandmarker.PoseLandmarkerOptions.builder()
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath("pose_landmarker.task").build())
+            .setNumPoses(2).setMinPoseDetectionConfidence(0.5f).build())
+    }.getOrNull()
+    private val hairModel = if (!native) null else runCatching {
+        ImageSegmenter.createFromOptions(context, ImageSegmenter.ImageSegmenterOptions.builder()
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath("hair_segmenter.tflite").build())
+            .setOutputCategoryMask(true).setOutputConfidenceMasks(false).build())
+    }.getOrNull()
+
+    private fun detectHands(b: Bitmap, img: com.google.mediapipe.framework.image.MPImage): List<FacePart> {
+        val r = handModel?.detect(img) ?: return emptyList()
+        return r.landmarks().map { lm ->
+            var l = 1f; var t = 1f; var rr = 0f; var bb = 0f
+            for (p in lm) { l = min(l, p.x()); t = min(t, p.y()); rr = max(rr, p.x()); bb = max(bb, p.y()) }
+            val pw = (rr - l) * 0.3f; val ph = (bb - t) * 0.3f
+            FacePart("Hands", Rect(((l - pw) * b.width).toInt().coerceAtLeast(0), ((t - ph) * b.height).toInt().coerceAtLeast(0),
+                ((rr + pw) * b.width).toInt().coerceAtMost(b.width), ((bb + ph) * b.height).toInt().coerceAtMost(b.height)))
+        }.filter { it.rect.width() > 12 && it.rect.height() > 12 }
+    }
+
+    /** A full figure: most body landmarks (shoulders to ankles) visible. */
+    private fun isFullPose(img: com.google.mediapipe.framework.image.MPImage): Boolean {
+        val r = poseModel?.detect(img) ?: return false
+        return r.landmarks().any { lm -> lm.count { p -> p.visibility().orElse(0f) > 0.5f } >= 22 }
+    }
+
+    /** Share of the image that is hair. */
+    private fun hairShare(img: com.google.mediapipe.framework.image.MPImage): Float {
+        val mask = hairModel?.segment(img)?.categoryMask()?.orElse(null) ?: return 0f
+        val buf = ByteBufferExtractor.extract(mask); buf.rewind()
+        var hair = 0; var n = 0
+        while (buf.hasRemaining()) { if (buf.get().toInt() != 0) hair++; n++ }
+        return if (n == 0) 0f else hair.toFloat() / n
+    }
+
     fun analyze(src: Bitmap, examples: List<Pair<FloatArray, String>>): Analysis {
         val bmp = if (src.config != Bitmap.Config.ARGB_8888) src.copy(Bitmap.Config.ARGB_8888, false) else src
         val flat = flatten(bmp)
@@ -62,8 +110,16 @@ class Analyzer(context: Context) {
         val emb = if (img == null) null else runCatching { embedder?.embed(img)?.embeddingResult()?.embeddings()?.firstOrNull()?.floatEmbedding() }.getOrNull()
         val faceParts = if (img == null) emptyList() else runCatching { detectFaces(flat) }.getOrDefault(emptyList())
 
+        val handParts = if (img == null) emptyList() else runCatching { detectHands(flat, img) }.getOrDefault(emptyList())
         var (category, conf) = mapCategory(labels, idx)
-        if (faceParts.isNotEmpty()) { category = if (faceParts.size == 1 && faceParts[0][0].rect.width() > flat.width * 0.5f) "Faces" else "Characters"; conf = 0.8f }
+        val area = flat.width * flat.height.toFloat()
+        when {
+            faceParts.isNotEmpty() -> { category = if (faceParts.size == 1 && faceParts[0][0].rect.width() > flat.width * 0.5f) "Faces" else "Characters"; conf = 0.8f }
+            img != null && runCatching { isFullPose(img) }.getOrDefault(false) -> { category = "Poses"; conf = 0.75f }
+            handParts.any { it.rect.width() * it.rect.height() > area * 0.25f } -> { category = "Hands"; conf = 0.8f }
+            img != null && runCatching { hairShare(img) }.getOrDefault(0f) > 0.3f -> { category = "Hair"; conf = 0.7f }
+            patternScore(flat) > 0.55f -> { category = "Patterns"; conf = 0.7f }
+        }
         // Learn from the user's own corrections and the labelled starter pack (nearest neighbours).
         if (emb != null && examples.isNotEmpty()) {
             val near = examples.map { (e, c) -> cosine(emb, e) to c }.sortedByDescending { it.first }.take(5)
@@ -75,7 +131,7 @@ class Analyzer(context: Context) {
         }
         val pal = palette(flat)
         val style = style(flat)
-        return Analysis(category, conf, labels.map { it.first.replace('_', ' ') }, emb, faceParts, pal, pal.map(::colorName).distinct().take(3), style, dHash(flat))
+        return Analysis(category, conf, labels.map { it.first.replace('_', ' ') }, emb, faceParts, handParts, pal, pal.map(::colorName).distinct().take(3), style, dHash(flat))
     }
 
     private fun flatten(b: Bitmap): Bitmap {
@@ -101,11 +157,56 @@ class Analyzer(context: Context) {
                 FacePart("Eyes", box(intArrayOf(263, 249, 390, 373, 374, 380, 381, 382, 362, 466, 388, 387, 386, 385, 384, 398, 300, 293, 334, 296, 336), 0.35f)),
                 FacePart("Noses", box(intArrayOf(1, 2, 98, 327, 168, 6, 197, 195, 5, 4, 45, 275, 129, 358), 0.3f)),
                 FacePart("Mouths", box(intArrayOf(61, 291, 0, 17, 13, 14, 78, 308, 40, 270, 91, 321, 37, 267, 84, 314), 0.3f)),
+                ear(lm, 234, -1, b), ear(lm, 454, 1, b),
             ).filter { it.rect.width() > 8 && it.rect.height() > 8 }
         }
     }
 
+    /** Ear region beside the face edge landmark [idx] (234 = left side, 454 = right side). */
+    private fun ear(lm: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>, idx: Int, side: Int, b: Bitmap): FacePart {
+        var l = 1f; var t = 1f; var r = 0f; var bb = 0f
+        for (p in lm) { l = min(l, p.x()); t = min(t, p.y()); r = max(r, p.x()); bb = max(bb, p.y()) }
+        val fw = r - l; val fh = bb - t; val p = lm[idx]
+        val x0 = if (side < 0) p.x() - fw * 0.24f else p.x() - fw * 0.04f
+        val x1 = if (side < 0) p.x() + fw * 0.04f else p.x() + fw * 0.24f
+        return FacePart("Ears", Rect((x0 * b.width).toInt().coerceAtLeast(0), ((p.y() - fh * 0.18f) * b.height).toInt().coerceAtLeast(0),
+            (x1 * b.width).toInt().coerceAtMost(b.width), ((p.y() + fh * 0.18f) * b.height).toInt().coerceAtMost(b.height)))
+    }
+
     companion object {
+        /** Repetition strength (0..1): peak autocorrelation away from the origin. High = a repeating pattern. */
+        fun patternScore(b: Bitmap): Float {
+            val n = 64
+            val s = Bitmap.createScaledBitmap(b, n, n, true)
+            val px = IntArray(n * n); s.getPixels(px, 0, n, 0, 0, n, n)
+            val g = FloatArray(n * n) { (Color.red(px[it]) * .3f + Color.green(px[it]) * .59f + Color.blue(px[it]) * .11f) / 255f }
+            val mean = g.average().toFloat()
+            for (i in g.indices) g[i] -= mean
+            val v0 = g.sumOf { (it * it).toDouble() }.toFloat()
+            if (v0 / g.size < 0.004f) return 0f // flat image, no texture at all
+            val m = 24; val w = 2 * m + 1
+            val ac = FloatArray(w * w)
+            for (dy in -m..m) for (dx in -m..m) {
+                var sum = 0f
+                for (y in maxOf(0, -dy) until minOf(n, n - dy)) for (x in maxOf(0, -dx) until minOf(n, n - dx)) sum += g[y * n + x] * g[(y + dy) * n + x + dx]
+                ac[(dy + m) * w + dx + m] = sum / v0 * (n * n).toFloat() / ((n - abs(dy)) * (n - abs(dx))).toFloat()
+            }
+            // A repeating pattern has a second autocorrelation peak with a dip between it and the origin;
+            // a plain scene just decays smoothly. Score = the deepest such peak-over-dip.
+            var best = 0f
+            for (dy in -m + 1 until m) for (dx in -m + 1 until m) {
+                if (dx * dx + dy * dy < 9) continue
+                val v = ac[(dy + m) * w + dx + m]
+                var peak = true
+                for (oy in -1..1) for (ox in -1..1) if ((ox != 0 || oy != 0) && ac[(dy + oy + m) * w + dx + ox + m] > v) peak = false
+                if (!peak) continue
+                val steps = maxOf(abs(dx), abs(dy)); var dip = v
+                for (k in 1 until steps) dip = minOf(dip, ac[(Math.round(dy * k / steps.toFloat()) + m) * w + Math.round(dx * k / steps.toFloat()) + m])
+                best = maxOf(best, minOf(v, v - dip))
+            }
+            return best.coerceIn(0f, 1f)
+        }
+
         private val keywords = linkedMapOf(
             "Houses" to listOf("house", "palace", "church", "monastery", "castle", "barn", "boathouse", "mobile home", "cinema", "library", "mosque", "stupa", "dome", "greenhouse", "bell cote", "prison", "planetarium", "shop", "bakery", "barbershop", "triumphal arch", "pier", "suspension bridge", "steel arch bridge", "viaduct", "water tower", "lighthouse", "beacon", "patio", "fence", "picket", "thatch", "tile roof", "yurt", "cliff dwelling", "apiary"),
             "Interiors" to listOf("dining table", "studio couch", "bookcase", "wardrobe", "home theater", "window shade", "four-poster", "quilt", "entertainment center", "desk", "china cabinet", "shower curtain", "bathtub", "rocking chair", "folding chair", "medicine chest", "refrigerator", "stove", "dishwasher", "washbasin", "chiffonier", "cradle", "crib", "throne", "barber chair"),

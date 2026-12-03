@@ -235,6 +235,7 @@ object Ops {
             val c = Canvas(full)
             for ((k, t) in l.tiles) c.drawBitmap(t, (keyX(k) * TILE + dx).toFloat(), (keyY(k) * TILE + dy).toFloat(), null)
             val nl = nd.newLayer(l.name); nl.props = l.props.copy(mask = null)
+            nl.vector = l.vector?.let { v -> val m = Matrix().apply { setTranslate(dx.toFloat(), dy.toFloat()) }; v.map { it.map(m) } }
             nl.tiles.putAll(splitIntoTiles(full, w, h)); full.recycle()
             l.mask?.let { m ->
                 val mf = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); val mc = Canvas(mf)
@@ -298,16 +299,22 @@ object Ops {
         return Floating(crop, RectF(b), splitIntoTiles(rest, doc.width, doc.height), HashMap(layer.tiles))
     }
 
-    fun commitTransform(layer: Layer, f: Floating, m: Matrix, doc: Document): TileEdit {
+    fun commitTransform(layer: Layer, f: Floating, m: Matrix, doc: Document): TileEdit =
+        commitFloating(layer, f, doc, "Transform") { c, p -> c.drawBitmap(f.bitmap, m, p) }
+
+    fun commitWarp(layer: Layer, f: Floating, mesh: WarpMesh, doc: Document, label: String): TileEdit =
+        commitFloating(layer, f, doc, label) { c, p -> mesh.draw(c, f.bitmap, p) }
+
+    private fun commitFloating(layer: Layer, f: Floating, doc: Document, label: String, place: (Canvas, Paint) -> Unit): TileEdit {
         val full = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
         val c = Canvas(full)
         for ((k, t) in f.remainder) c.drawBitmap(t, (keyX(k) * TILE).toFloat(), (keyY(k) * TILE).toFloat(), null)
-        c.drawBitmap(f.bitmap, m, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        place(c, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
         val n = splitIntoTiles(full, doc.width, doc.height)
         val keys = f.original.keys + n.keys
         val before = keys.associateWith { f.original[it] }; val after = keys.associateWith { n[it] }
         for ((k, b) in after) layer.set(k, b)
-        return TileEdit("Transform", layer, before, after)
+        return TileEdit(label, layer, before, after)
     }
 
     // ---------- Text ----------

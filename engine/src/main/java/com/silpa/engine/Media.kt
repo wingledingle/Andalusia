@@ -23,6 +23,31 @@ object Export {
         src.compress(format, quality, out)
     }
 
+    /** Multi-page PDF: pages are rendered one at a time so only one is in memory. */
+    fun pdfPages(count: Int, out: OutputStream, render: (Int) -> Bitmap) {
+        val pdf = PdfDocument()
+        for (i in 0 until count) {
+            val bmp = render(i)
+            val scale = minOf(1f, 14400f / maxOf(bmp.width, bmp.height))
+            val w = (bmp.width * scale).toInt(); val h = (bmp.height * scale).toInt()
+            val page = pdf.startPage(PdfDocument.PageInfo.Builder(w, h, i + 1).create())
+            page.canvas.drawBitmap(bmp, null, RectF(0f, 0f, w.toFloat(), h.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+            pdf.finishPage(page); bmp.recycle()
+        }
+        pdf.writeTo(out); pdf.close()
+    }
+
+    /** Comic book archive (.cbz): a zip of numbered page images, read by every comic reader. */
+    fun cbz(count: Int, out: OutputStream, render: (Int) -> Bitmap) {
+        java.util.zip.ZipOutputStream(out).use { z ->
+            for (i in 0 until count) {
+                val bmp = render(i)
+                z.putNextEntry(java.util.zip.ZipEntry("%03d.jpg".format(i + 1)))
+                image(bmp, Bitmap.CompressFormat.JPEG, 92, z); z.closeEntry(); bmp.recycle()
+            }
+        }
+    }
+
     fun pdf(bmp: Bitmap, out: OutputStream) {
         val pdf = PdfDocument()
         val scale = minOf(1f, 14400f / maxOf(bmp.width, bmp.height))

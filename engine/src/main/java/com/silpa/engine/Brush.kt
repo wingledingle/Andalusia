@@ -432,9 +432,11 @@ object BrushLibrary {
         add(b("Smudge", "Bristle Smear") { copy(tip = TipShape.Bristle, size = 40f, mode = BrushMode.Smudge, smudgeStrength = 0.8f) })
         add(b("Smudge", "Water Drag") { copy(tip = TipShape.Cloud, size = 60f, mode = BrushMode.Smudge, smudgeStrength = 0.65f) })
         add(b("Smudge", "Hair Flick") { copy(tip = TipShape.Hair, size = 30f, mode = BrushMode.Smudge, smudgeStrength = 0.9f, followDirection = true) })
+        addAll(moreBrushes())
     }
 
-    val sets: List<String> get() = all.map { it.set }.distinct()
+    /** Set order for the brush panel; the utility sets (erasers, smudge) go last. */
+    val sets: List<String> by lazy { all.map { it.set }.distinct().sortedBy { it == "Erasers" || it == "Smudge" } }
 
     fun byId(id: String) = all.firstOrNull { it.id == id }
 }

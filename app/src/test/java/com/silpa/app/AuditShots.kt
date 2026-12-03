@@ -66,3 +66,13 @@ class A20LayersRich : Audit("20_layers_rich", {
 })
 class A21MaskEditing : Audit("21_mask_editing", { addMask(doc!!.activeIndex) })
 class A22Clone : Audit("22_clone", { selectTool(Tool.Clone); setCloneSource(500f, 800f) })
+@Config(qualifiers = "w1280dp-h800dp-hdpi") class A23TabletDocked : Audit("23_tablet_docked", { applyWorkspace(com.silpa.feature.studio.Workspace.builtIns[0]); panel = Panel.Brushes })
+class A24Warp : Audit("24_warp", { tool = Tool.Transform; beginTransform(); chooseTransformMode(com.silpa.feature.studio.TransformMode.Warp); moveWarpHandle(5, warpHandles[10] + 120f, warpHandles[11] + 80f) })
+class A25Liquify : Audit("25_liquify", { tool = Tool.Transform; beginTransform(); chooseTransformMode(com.silpa.feature.studio.TransformMode.Liquify); repeat(12) { liquifyAt(540f, 900f, 14f, 0f) } })
+class A26Vector : Audit("26_vector", {
+    addVectorLayer()
+    strokeBegin(com.silpa.engine.StrokePoint(200f, 300f, 0.6f, 0f, 0), false)
+    for (i in 1..30) strokeMove(com.silpa.engine.StrokePoint(200f + i * 20f, 300f + kotlin.math.sin(i / 4.0).toFloat() * 120f, 0.6f, 0f, i * 16L))
+    strokeEnd()
+    tool = Tool.Transform; vectorPick(400f, 300f + kotlin.math.sin(10 / 4.0).toFloat() * 120f, 80f)
+})

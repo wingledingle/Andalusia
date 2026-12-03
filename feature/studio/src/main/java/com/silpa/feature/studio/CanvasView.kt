@@ -54,7 +54,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
     private val handler = Handler(Looper.getMainLooper())
     private val density = resources.displayMetrics.density
 
-    private enum class Mode { None, Draw, ShapeDraw, CloneSource, SelectPen, Gesture, Eyedrop, Lasso, Shape, Wand, Fill, Gradient, TransformMove, TransformCorner, TransformRotate, GuideDrag, Pan }
+    private enum class Mode { None, Draw, ShapeDraw, CloneSource, SelectPen, Gesture, Eyedrop, Lasso, Shape, Wand, Fill, Gradient, TransformMove, TransformCorner, TransformRotate, WarpHandle, Liquify, VectorDrag, GuideDrag, Pan }
     private var mode = Mode.None
     private var maxPointers = 0
     private var downTime = 0L
@@ -76,6 +76,36 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
     private var loupe: PointF? = null
     private var loupePrev = 0
     private var predicted: FloatArray? = null
+
+    // ---- Low-latency ink (front buffer) ----
+    var ink: InkLayer? = null
+    private var inkLast: FloatArray? = null
+    private var inkUsed = false
+    private var inkOff = false
+    private var lastDrawEvent = 0L
+    private var canvasLatency = 0f
+
+    private fun pushInk(eventTime: Long) {
+        lastDrawEvent = eventTime
+        val layer = ink ?: return
+        if (inkOff || !layer.available) return
+        val h = vm.inkHead()
+        if (h == null) { if (inkUsed) { layer.cancel(); inkUsed = false }; inkOff = true; return }
+        val v = floatArrayOf(h[0], h[1]); viewM.mapPoints(v)
+        val w = h[2] * scale()
+        val last = inkLast ?: floatArrayOf(v[0], v[1], w)
+        layer.draw(InkLayer.Seg(last[0], last[1], last[2], v[0], v[1], w, h[3].toRawBits(), eventTime))
+        inkLast = floatArrayOf(v[0], v[1], w); inkUsed = true
+    }
+
+    /** Stroke finished or abandoned: drop the overlay once the canvas shows the real stroke (or right away on cancel). */
+    private fun endInk(cancelled: Boolean) {
+        val layer = ink
+        if (inkUsed && layer != null) {
+            if (cancelled) layer.cancel() else postOnAnimation { postOnAnimation { layer.clear() } }
+        }
+        inkLast = null; inkUsed = false; inkOff = false
+    }
 
     init {
         vm.invalidateView = { postInvalidateOnAnimation() }
@@ -154,7 +184,11 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         for (ty in y0..y1) for (tx in x0..x1) {
             canvas.drawBitmap(comp.tile(tileKey(tx, ty)), (tx * TILE).toFloat(), (ty * TILE).toFloat(), tilePaint)
         }
-        vm.floating?.let { f -> canvas.drawBitmap(f.bitmap, vm.transformMatrix(), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)) }
+        vm.floating?.let { f ->
+            val fp = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+            val m = vm.mesh
+            if (m != null) { vm.meshVersion; m.draw(canvas, f.bitmap, fp) } else canvas.drawBitmap(f.bitmap, vm.transformMatrix(), fp)
+        }
         // Selection pen: show the area being painted as a cobalt tint.
         if (vm.selectionPenActive) comp.stroke?.let { st ->
             val tint = Paint().apply { colorFilter = android.graphics.PorterDuffColorFilter(0xFF4C6BFF.toInt(), android.graphics.PorterDuff.Mode.SRC_IN); alpha = 110 }
@@ -176,7 +210,34 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         if (mode == Mode.Lasso) marching(canvas, lassoPath)
         if (mode == Mode.Shape) dragRect()?.let { r -> marching(canvas, Path().apply { if (vm.selectShape == SelectShape.Ellipse) addOval(r, Path.Direction.CW) else addRect(r, Path.Direction.CW) }) }
         if (mode == Mode.Gradient) { val a = dragStart; val b = dragEnd; if (a != null && b != null) { val va = toView(a.x, a.y); val vb = toView(b.x, b.y); overlay.color = Color.WHITE; canvas.drawLine(va.x, va.y, vb.x, vb.y, overlay); canvas.drawCircle(va.x, va.y, 8 * density, overlay); canvas.drawCircle(vb.x, vb.y, 8 * density, overlay) } }
-        if (vm.floating != null) drawTransformBox(canvas)
+        if (mode == Mode.Draw && lastDrawEvent > 0) {
+            val l = (android.os.SystemClock.uptimeMillis() - lastDrawEvent).toFloat()
+            canvasLatency = if (canvasLatency == 0f) l else canvasLatency * 0.9f + l * 0.1f
+        }
+        if (vm.showLatency) {
+            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 12 * density; setShadowLayer(3f, 0f, 0f, Color.BLACK) }
+            val front = ink?.takeIf { it.available }?.latencyMs?.takeIf { it > 0f }
+            canvas.drawText("Ink ${front?.let { "%.1f ms".format(it) } ?: "off"} · Canvas ${"%.1f ms".format(canvasLatency)}", 12 * density, height - 12 * density, tp)
+        }
+        if (vm.tool == Tool.Transform && vm.activeIsVector) {
+            val list = d.layers.getOrNull(d.activeIndex)?.vector
+            val sel = vm.selectedStroke
+            val hp = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f * density; color = 0xFF4CB4E6.toInt(); strokeJoin = Paint.Join.ROUND }
+            list?.forEachIndexed { i, st ->
+                if (sel != null && i != sel) return@forEachIndexed
+                hp.alpha = if (sel == null) 90 else 255
+                val path = Path(); val pt = FloatArray(2)
+                for (j in 0 until st.count) { pt[0] = st.points[j * 5]; pt[1] = st.points[j * 5 + 1]; viewM.mapPoints(pt); if (j == 0) path.moveTo(pt[0], pt[1]) else path.lineTo(pt[0], pt[1]) }
+                canvas.drawPath(path, hp)
+            }
+        }
+        if (vm.floating != null) when (vm.transformMode) {
+            TransformMode.Warp -> drawWarpGrid(canvas)
+            TransformMode.Liquify -> liquifyAt?.let { p -> val v = toView(p.x, p.y); val r = vm.liquifySize * scale()
+                val lp = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+                for ((col, w) in listOf(0x88000000.toInt() to 3f, Color.WHITE to 1.5f)) { lp.color = col; lp.strokeWidth = w * density; canvas.drawCircle(v.x, v.y, r, lp) } }
+            else -> drawTransformBox(canvas)
+        }
         if (vm.tool == Tool.Clone) {
             val at = if (mode == Mode.Draw) toDoc(lastX, lastY).let { vm.cloneSampleAt(it.x, it.y) } else vm.cloneSource
             at?.let { p -> val v = toView(p.x, p.y); val r = 14 * density
@@ -295,6 +356,36 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         for (i in 0 until 4) { canvas.drawCircle(c[i * 2], c[i * 2 + 1], 10 * density, fill); canvas.drawCircle(c[i * 2], c[i * 2 + 1], 10 * density, p) }
     }
 
+    private var vectorGesture = false
+    private var warpIndex = -1
+    private var liquifyAt: PointF? = null
+    private val liquifyRepeat = object : Runnable {
+        override fun run() {
+            if (mode != Mode.Liquify) return
+            val kind = vm.liquifyKind
+            if (kind != com.silpa.engine.LiquifyKind.Push) liquifyAt?.let { vm.liquifyAt(it.x, it.y, 0f, 0f) }
+            handler.postDelayed(this, 33)
+        }
+    }
+
+    private fun viewHandles(): FloatArray { val h = vm.warpHandles.copyOf(); viewM.mapPoints(h); return h }
+
+    private fun drawWarpGrid(canvas: Canvas) {
+        val m = vm.mesh ?: return
+        vm.meshVersion
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f * density; color = 0xCC4CB4E6.toInt() }
+        val every = maxOf(1, maxOf(m.cols, m.rows) / 12)
+        for (line in com.silpa.engine.WarpMesh.gridLines(m, every)) {
+            viewM.mapPoints(line)
+            val path = Path(); path.moveTo(line[0], line[1]); var k = 2
+            while (k < line.size) { path.lineTo(line[k], line[k + 1]); k += 2 }
+            canvas.drawPath(path, p)
+        }
+        val h = viewHandles(); val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        p.color = 0xFF4CB4E6.toInt(); p.strokeWidth = 1.5f * density
+        for (i in 0 until 16) { canvas.drawCircle(h[i * 2], h[i * 2 + 1], 8 * density, fill); canvas.drawCircle(h[i * 2], h[i * 2 + 1], 8 * density, p) }
+    }
+
     private fun dragRect(): RectF? {
         val a = dragStart ?: return null; val b = dragEnd ?: return null
         return RectF(min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y))
@@ -315,7 +406,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
 
     private val longPress = Runnable {
         if (mode == Mode.Draw && travelled < 10 * density) {
-            vm.strokeCancel(); mode = Mode.Eyedrop
+            vm.strokeCancel(); endInk(true); mode = Mode.Eyedrop
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             loupePrev = vm.color; sample(lastX, lastY)
         }
@@ -344,7 +435,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
     private var drawStylus = false
     private fun isPen(e: MotionEvent, i: Int) = e.getToolType(i).let { it == MotionEvent.TOOL_TYPE_STYLUS || it == MotionEvent.TOOL_TYPE_ERASER }
     private fun drawIndex(e: MotionEvent) = e.findPointerIndex(drawId).takeIf { it >= 0 } ?: 0
-    private val toolModes = setOf(Mode.SelectPen, Mode.CloneSource, Mode.Draw, Mode.ShapeDraw, Mode.Eyedrop, Mode.Lasso, Mode.Shape, Mode.Gradient, Mode.Fill, Mode.Wand, Mode.TransformMove, Mode.TransformCorner, Mode.TransformRotate, Mode.GuideDrag)
+    private val toolModes = setOf(Mode.SelectPen, Mode.CloneSource, Mode.Draw, Mode.ShapeDraw, Mode.Eyedrop, Mode.Lasso, Mode.Shape, Mode.Gradient, Mode.Fill, Mode.Wand, Mode.TransformMove, Mode.TransformCorner, Mode.TransformRotate, Mode.WarpHandle, Mode.Liquify, Mode.VectorDrag, Mode.GuideDrag)
 
     private fun beginPrimary(e: MotionEvent, i: Int) {
         drawId = e.getPointerId(i); drawStylus = isPen(e, i)
@@ -358,7 +449,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
 
     private fun abandonPrimary() {
         handler.removeCallbacks(longPress); handler.removeCallbacks(holdCheck)
-        if (mode == Mode.Draw) vm.strokeCancel()
+        if (mode == Mode.Draw) { vm.strokeCancel(); endInk(true) }
         if (mode == Mode.ShapeDraw && !vm.shapePending) vm.cancelShape()
         lassoPath.reset(); dragStart = null; dragEnd = null; loupe = null; predicted = null
     }
@@ -381,7 +472,8 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
                 // Pen arriving while a palm/finger is down: drop the finger's action, the pen takes over.
                 if (pen && !drawStylus) { abandonPrimary(); beginPrimary(e, ai); return true }
                 maxPointers = max(maxPointers, e.pointerCount)
-                if (mode == Mode.TransformMove || mode == Mode.TransformCorner || mode == Mode.TransformRotate) { mode = Mode.Gesture; beginGesture(e); return true }
+                if (mode == Mode.VectorDrag) { vectorGesture = true; mode = Mode.Gesture; beginGesture(e); return true }
+                if (mode == Mode.TransformMove || mode == Mode.TransformCorner || mode == Mode.TransformRotate || mode == Mode.WarpHandle || mode == Mode.Liquify) { handler.removeCallbacks(liquifyRepeat); mode = Mode.Gesture; beginGesture(e); return true }
                 if (mode != Mode.Gesture) { abandonPrimary(); mode = Mode.Gesture }
                 beginGesture(e)
             }
@@ -398,6 +490,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
                     Mode.Draw -> {
                         for (h in 0 until e.historySize) vm.strokeMove(point(e, i, h))
                         vm.strokeMove(point(e, i))
+                        pushInk(e.eventTime)
                         predicted = predictor?.predict()?.let { pe -> floatArrayOf(x, y, pe.getX(pe.findPointerIndex(drawId).coerceAtLeast(0)), pe.getY(pe.findPointerIndex(drawId).coerceAtLeast(0))).also { pe.recycle() } }
                     }
                     Mode.ShapeDraw -> { val d = toDoc(x, y); vm.shapeMove(d.x, d.y) }
@@ -409,6 +502,9 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
                     Mode.Shape, Mode.Gradient -> { dragEnd = toDoc(x, y); invalidate() }
                     Mode.TransformMove -> { val a = toDoc(lastX, lastY); val b = toDoc(x, y); vm.transformBy(Matrix().apply { setTranslate(b.x - a.x, b.y - a.y) }) }
                     Mode.TransformCorner -> { val d = toDoc(x, y); vm.moveCorner(activeCorner, d.x, d.y) }
+                    Mode.VectorDrag -> { val a = toDoc(lastX, lastY); val b = toDoc(x, y); vm.vectorDragBy(Matrix().apply { setTranslate(b.x - a.x, b.y - a.y) }) }
+                    Mode.WarpHandle -> { val d = toDoc(x, y); vm.moveWarpHandle(warpIndex, d.x, d.y) }
+                    Mode.Liquify -> { val a = toDoc(lastX, lastY); val b = toDoc(x, y); liquifyAt = b; vm.liquifyAt(b.x, b.y, b.x - a.x, b.y - a.y) }
                     Mode.TransformRotate -> {
                         val c = vm.transformCenter(); val a = toDoc(lastX, lastY); val b = toDoc(x, y)
                         val ang = Math.toDegrees((atan2(b.y - c.y, b.x - c.x) - atan2(a.y - c.y, a.x - c.x)).toDouble()).toFloat()
@@ -437,6 +533,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
             Tool.Brush, Tool.Eraser -> if (vm.drawMode != DrawMode.Freehand) { mode = Mode.ShapeDraw; vm.shapeDown(d.x, d.y) } else {
                 if (vm.strokeBegin(point(e, i), eraserTip)) {
                     mode = Mode.Draw
+                    endInk(true); pushInk(e.eventTime)
                     if (finger) handler.postDelayed(longPress, 450)
                     handler.postDelayed(holdCheck, 600)
                 } else mode = Mode.None
@@ -457,7 +554,20 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
                 SelectShape.Pen -> { vm.selectPenBegin(point(e, i)); mode = Mode.SelectPen }
             }
             Tool.Transform -> {
+                if (vm.activeIsVector) {
+                    vm.vectorPick(d.x, d.y, 28 * density / scale()); vm.vectorDragBegin(); vectorGesture = false; mode = Mode.VectorDrag; return
+                }
                 if (vm.floating == null && !vm.beginTransform()) { mode = Mode.None; return }
+                if (vm.transformMode == TransformMode.Liquify) {
+                    liquifyAt = toDoc(ex, ey); mode = Mode.Liquify
+                    handler.removeCallbacks(liquifyRepeat); handler.postDelayed(liquifyRepeat, 33); return
+                }
+                if (vm.transformMode == TransformMode.Warp) {
+                    val h = viewHandles()
+                    warpIndex = (0 until 16).minByOrNull { hypot(h[it * 2] - ex, h[it * 2 + 1] - ey) }?.takeIf { hypot(h[it * 2] - ex, h[it * 2 + 1] - ey) < 30 * density } ?: -1
+                    mode = if (warpIndex >= 0) Mode.WarpHandle else Mode.TransformMove
+                    return
+                }
                 val c = viewCorners()
                 val r = rotateHandle(c)
                 activeCorner = (0 until 4).firstOrNull { hypot(c[it * 2] - ex, c[it * 2 + 1] - ey) < 28 * density } ?: -1
@@ -471,16 +581,20 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
     }
 
     private fun finish(e: MotionEvent, cancelled: Boolean, i: Int) {
-        handler.removeCallbacks(longPress); handler.removeCallbacks(holdCheck)
+        handler.removeCallbacks(longPress); handler.removeCallbacks(holdCheck); handler.removeCallbacks(liquifyRepeat)
         predicted = null
         val ex = e.getX(i); val ey = e.getY(i)
         val quick = e.eventTime - downTime < 280 && travelled < 24 * density
         when (mode) {
-            Mode.Draw -> if (cancelled) vm.strokeCancel() else { vm.strokeMove(point(e, i)); vm.strokeEnd() }
+            Mode.Draw -> { if (cancelled) vm.strokeCancel() else { vm.strokeMove(point(e, i)); vm.strokeEnd() }; endInk(cancelled) }
             Mode.ShapeDraw -> if (!cancelled) { val d = toDoc(ex, ey); vm.shapeUp(d.x, d.y, 28 * density / scale()) }
             Mode.SelectPen -> if (cancelled) vm.strokeCancel() else vm.selectPenEnd()
             Mode.CloneSource -> if (!cancelled) { val d = toDoc(ex, ey); vm.setCloneSource(d.x, d.y); performHapticFeedback(HapticFeedbackConstants.CONFIRM) }
-            Mode.Gesture -> if (quick && !cancelled) when {
+            Mode.VectorDrag -> if (cancelled) vm.vectorDragCancel() else vm.vectorDragEnd()
+            Mode.Gesture -> if (vectorGesture) {
+                vectorGesture = false
+                if (quick || cancelled) { vm.vectorDragCancel(); if (quick && !cancelled && maxPointers == 2) vm.undo() } else vm.vectorDragEnd()
+            } else if (quick && !cancelled) when {
                 maxPointers == 2 -> { vm.undo(); performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) }
                 maxPointers == 3 -> { vm.redo(); performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) }
                 maxPointers >= 4 -> onToggleFullscreen()
@@ -529,7 +643,10 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         val ang = atan2(e.getY(1) - e.getY(0), e.getX(1) - e.getX(0))
         val ds = if (gSpan > 10f) span / gSpan else 1f
         val da = Math.toDegrees((ang - gAngle).toDouble()).toFloat()
-        if (vm.floating != null && vm.tool == Tool.Transform) {
+        if (vectorGesture) {
+            val a = toDoc(gCx, gCy); val b = toDoc(cx, cy)
+            vm.vectorDragBy(Matrix().apply { setTranslate(b.x - a.x, b.y - a.y); postScale(ds, ds, b.x, b.y); postRotate(da, b.x, b.y) })
+        } else if (vm.floating != null && vm.tool == Tool.Transform && vm.transformMode != TransformMode.Liquify) {
             val a = toDoc(gCx, gCy); val b = toDoc(cx, cy)
             vm.transformBy(Matrix().apply { setTranslate(b.x - a.x, b.y - a.y); postScale(ds, ds, b.x, b.y); postRotate(da, b.x, b.y) })
         } else {

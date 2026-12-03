@@ -91,12 +91,67 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
 
     val isActive get() = layer != null
 
+    /** Every point the stroke was laid along (x, y, pressure, tilt, velocity per point), for vector layers. */
+    val recorded = ArrayList<Float>()
+    var recordedFill = false; private set
+    private var ignoreSelection = false
+
+    /** The finished stroke as vector data (call before [end]). */
+    fun toVector(): VStroke? {
+        if (recorded.size < 5) return null
+        val pts = ArrayList(recorded)
+        // end() finishes the line at the last raw pen point; include that segment.
+        val lr = lastRaw
+        if (lr != null && shape == null && started) { pts.add(lr.x); pts.add(lr.y); pts.add(lr.pressure); pts.add(lr.tilt); pts.add(velocity) }
+        return VStroke(pts.toFloatArray(), brush, color, transforms.map { m -> FloatArray(9).also(m::getValues) }, recordedFill)
+    }
+
+    /** Re-draw a stored vector stroke onto [target] exactly as it was first drawn. */
+    fun replay(target: Layer, v: VStroke): Edit? {
+        brush = v.brush; color = v.color; layer = target; smoothing = 0f
+        transforms = v.transforms.map { Matrix().apply { setValues(it) } }.ifEmpty { listOf(Matrix()) }
+        mirror = transforms.map { val q = FloatArray(9); it.getValues(q); q[0] * q[4] - q[1] * q[3] < 0 }
+        symmetryOn = transforms.size > 1
+        points.clear(); shape = null; started = false; residual = 0f; velocity = 0f; lastRaw = null; direction = 0f
+        buffer = StrokeBuffer(target, BrushMode.Paint, v.brush.opacity, v.brush.glow).also { compositor.stroke = it }
+        val pts = v.points
+        ignoreSelection = true
+        try {
+            if (v.filled) renderPath((0 until pts.size / 5).map { floatArrayOf(pts[it * 5], pts[it * 5 + 1]) }, false, true)
+            else {
+                var i = 0
+                while (i + 4 < pts.size) { velocity = pts[i + 4]; emitTo(pts[i], pts[i + 1], pts[i + 2], pts[i + 3]); i += 5 }
+            }
+            return end()
+        } finally { ignoreSelection = false; recorded.clear() }
+    }
+
+    private var lastTilt = 0f
+    private var symmetryOn = false
+
+    /**
+     * True when this stroke is a plain solid ink line (hard round tip, full opacity, no texture or jitter),
+     * so a fast front-buffer preview drawn as round-capped segments matches the real result.
+     */
+    val solidInk: Boolean get() {
+        val b = if (::brush.isInitialized) brush else return false
+        return layer != null && shape == null && !symmetryOn && b.mode == BrushMode.Paint && b.tip == TipShape.Round &&
+            b.hardness >= 0.85f && b.opacity >= 0.95f && b.flow >= 0.95f && !b.opacityPressure && b.sizeJitter == 0f &&
+            b.scatter == 0f && b.opacityJitter == 0f && b.hueJitter == 0f && b.grain == 0f && b.pattern == null &&
+            b.dualTip == null && !b.glow && b.wetMix == 0f && b.count <= 1 && (Color.alpha(color) == 255)
+    }
+
+    /** Current smoothed pen position and line width, in doc pixels: (x, y, diameter). */
+    fun inkHead(): FloatArray = floatArrayOf(fx, fy, diameter(lastP, lastTilt))
+    val inkColor get() = color
+
     fun begin(target: Layer, settings: BrushSettings, argb: Int, symmetry: Symmetry, streamline: Float, p: StrokePoint) {
         brush = settings; color = argb; layer = target
         smoothing = streamline
         transforms = symmetry.transforms()
+        symmetryOn = transforms.size > 1
         mirror = transforms.map { val v = FloatArray(9); it.getValues(v); v[0] * v[4] - v[1] * v[3] < 0 }
-        points.clear(); shape = null
+        points.clear(); shape = null; recorded.clear(); recordedFill = false
         started = false; residual = 0f; velocity = 0f; lastRaw = p
         fx = p.x; fy = p.y
         carries.clear(); carryD = 0; smudgeBefore.clear(); smudgeOwned.clear()
@@ -118,11 +173,13 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         lastRaw = p
         val k = 1f - smoothing.coerceIn(0f, 0.95f) * 0.9f
         fx += (p.x - fx) * k; fy += (p.y - fy) * k
+        lastTilt = p.tilt
         points += StrokePoint(fx, fy, p.pressure, p.tilt, p.time)
         emitTo(fx, fy, p.pressure, p.tilt)
     }
 
     private fun emitTo(x: Float, y: Float, pressure: Float, tilt: Float) {
+        recorded.add(x); recorded.add(y); recorded.add(pressure); recorded.add(tilt); recorded.add(velocity)
         if (!started) {
             started = true; lastDabX = x; lastDabY = y; lastP = pressure
             dab(x, y, pressure, tilt); return
@@ -364,7 +421,7 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         }
         // Write back, respecting the selection mask.
         forTiles(x, y, d / 2f + 1) { k, ox, oy ->
-            val mask = selection.maskFor(k)
+            val mask = if (ignoreSelection) null else selection.maskFor(k)
             if (mask === Selection.EMPTY) return@forTiles
             val x0 = maxOf(left, ox, 0); val y0 = maxOf(top, oy, 0); val x1 = minOf(left + d, ox + TILE, doc.width); val y1 = minOf(top + d, oy + TILE, doc.height)
             if (x1 <= x0 || y1 <= y0) return@forTiles
@@ -478,6 +535,7 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         val buf = buffer ?: return
         for (k in buf.tiles.keys) compositor.invalidate(k)
         buf.clear()
+        recorded.clear(); recordedFill = fill && pts.size >= 3
         if (pts.isEmpty()) return
         if (fill && pts.size >= 3) {
             val path = android.graphics.Path().apply { moveTo(pts[0][0], pts[0][1]); for (i in 1 until pts.size) lineTo(pts[i][0], pts[i][1]); close() }
@@ -561,6 +619,7 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         val s = shape ?: return
         for (k in buf.tiles.keys) compositor.invalidate(k)
         buf.clear()
+        recorded.clear()
         val pts = s.outline()
         started = false; residual = 0f
         val pr = points.map { it.pressure }.average().toFloat().coerceIn(0.3f, 1f)

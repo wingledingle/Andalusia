@@ -78,10 +78,27 @@ object StudioClipboard {
 }
 enum class SelectShape(val label: String) { Lasso("Lasso"), Rect("Rectangle"), Ellipse("Ellipse"), Wand("Magic wand"), Pen("Paint") }
 enum class FillMode(val label: String) { Flood("Bucket"), Linear("Linear gradient"), Radial("Radial gradient") }
-enum class TransformMode(val label: String) { Uniform("Uniform"), Free("Free"), Distort("Distort") }
+enum class TransformMode(val label: String) { Uniform("Uniform"), Free("Free"), Distort("Distort"), Warp("Warp"), Liquify("Liquify") }
 enum class DrawMode(val label: String) { Freehand("Freehand"), Line("Line"), Curve("Curve"), Polygon("Polygon"), Rect("Rectangle"), Ellipse("Ellipse") }
 
-enum class Panel { None, Brushes, BrushStudio, Color, Layers, Actions, Bank }
+enum class Panel { None, Brushes, BrushStudio, Color, Layers, Actions, Bank, Pages }
+
+/** A saved studio arrangement: which panels are docked (large screens) and which hand the tools sit for. */
+data class Workspace(val name: String, val docked: List<Panel>, val leftHanded: Boolean, val builtIn: Boolean = false) {
+    fun encode() = "$name|${docked.joinToString(",")}|${if (leftHanded) 1 else 0}"
+    companion object {
+        fun decode(s: String): Workspace? = runCatching {
+            val p = s.split("|")
+            Workspace(p[0], p[1].split(",").filter { it.isNotBlank() }.map(Panel::valueOf), p[2] == "1")
+        }.getOrNull()
+        val builtIns = listOf(
+            Workspace("Painting", listOf(Panel.Color, Panel.Layers), false, true),
+            Workspace("Inking", listOf(Panel.Brushes, Panel.Layers), false, true),
+            Workspace("Comics", listOf(Panel.Layers, Panel.Bank), false, true),
+            Workspace("Clean canvas", emptyList(), false, true),
+        )
+    }
+}
 
 data class Guides(
     val grid: Boolean = false,
@@ -174,7 +191,52 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     /** Palettes the user imported (.ase) or made from photos: name → colours. */
     val customPalettes = mutableStateListOf<Pair<String, List<Int>>>()
     var fillAllLayers by mutableStateOf(true)
-    var transformMode by mutableStateOf(TransformMode.Uniform)
+    var transformMode by mutableStateOf(TransformMode.Uniform); private set
+    /** Deformation grid once Warp or Liquify has been used; null while the lift is a plain matrix transform. */
+    var mesh by mutableStateOf<com.silpa.engine.WarpMesh?>(null); private set
+    var warpHandles by mutableStateOf(FloatArray(32)); private set
+    /** Mesh before the current warp-handle edit; handles deform this. */
+    private var warpBase: com.silpa.engine.WarpMesh? = null
+    var liquifyKind by mutableStateOf(com.silpa.engine.LiquifyKind.Push)
+    var liquifySize by mutableStateOf(prefs.getFloat("liquifySize", 120f))
+    var liquifyStrength by mutableStateOf(prefs.getFloat("liquifyStrength", 0.6f))
+    /** Bumped on every mesh change so the canvas redraws. */
+    var meshVersion by mutableStateOf(0); private set
+
+    fun chooseTransformMode(m: TransformMode) {
+        val f = floating
+        if (f != null && (m == TransformMode.Warp || m == TransformMode.Liquify) && mesh == null) {
+            mesh = com.silpa.engine.WarpMesh.fromMatrix(f.bitmap, transformMatrix())
+        }
+        if (f != null && m == TransformMode.Warp) {
+            warpBase = mesh?.copy()
+            warpHandles = mesh!!.let { me -> FloatArray(32) { k ->
+                val p = k / 2; val gc = Math.round((p % 4) * me.cols / 3f); val gr = Math.round((p / 4) * me.rows / 3f)
+                me.verts[(gr * (me.cols + 1) + gc) * 2 + k % 2] } }
+            restHandles = warpHandles.copyOf()
+        }
+        transformMode = m; invalidateView()
+    }
+    private var restHandles = FloatArray(32)
+
+    /** Drag warp handle [i] to doc point (x, y): the whole image bends smoothly with it. */
+    fun moveWarpHandle(i: Int, x: Float, y: Float) {
+        val base = warpBase ?: return; val h = warpHandles.copyOf(); h[i * 2] = x; h[i * 2 + 1] = y; warpHandles = h
+        // Deform the base mesh by the handle displacement field (smooth through all 16 handles).
+        val disp = FloatArray(32) { h[it] - restHandles[it] }
+        val field = com.silpa.engine.WarpMesh.fromHandles(disp, base.cols, base.rows)
+        val v = FloatArray(base.verts.size) { base.verts[it] + field.verts[it] }
+        mesh = com.silpa.engine.WarpMesh(base.cols, base.rows, v, base.rest)
+        meshVersion++; invalidateView()
+    }
+
+    fun liquifyAt(x: Float, y: Float, dx: Float, dy: Float) {
+        val m = mesh ?: return
+        m.liquify(liquifyKind, x, y, liquifySize, liquifyStrength, dx, dy)
+        meshVersion++; invalidateView()
+    }
+
+    fun saveLiquifyPrefs() { prefs.edit().putFloat("liquifySize", liquifySize).putFloat("liquifyStrength", liquifyStrength).apply() }
     var floating: Ops.Floating? by mutableStateOf(null); private set
     var corners by mutableStateOf(FloatArray(8)); private set
     var stylusOnly by mutableStateOf(prefs.getBoolean("stylusOnly", false))
@@ -235,7 +297,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             if (d.animation.enabled) d.currentFrame = d.activeIndex.coerceIn(0, maxOf(0, d.layers.lastIndex))
             compositor.invalidateAll(); revision++; scheduleSave(); invalidateView()
         }
-        history.clear()
+        history.clear(); selectedStroke = null
+        refreshPages(d)
         symmetry = Symmetry(cx = d.width / 2f, cy = d.height / 2f)
         guides = Guides(vps = defaultVps(d, 0))
         doc = d
@@ -268,7 +331,174 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun commit(e: Edit?) {
         if (e == null) return
-        history.push(e); revision++; invalidateView(); captureTimelapse()
+        var edit: Edit = e
+        // A pixel edit on a vector layer that didn't come from its strokes: the layer becomes a plain paint layer
+        // (otherwise the next stroke edit would redraw from strokes and lose those pixels). Undo brings the vector back.
+        val d = doc
+        if (!vectorOp && d != null) {
+            val hit = tileLayers(e).filter { it.isVector }.distinct()
+            if (hit.isNotEmpty()) {
+                val before = d.snapshot(); hit.forEach { it.vector = null }
+                edit = com.silpa.engine.CompoundEdit(e.label, listOf(e, StructureEdit("To paint layer", d, before, d.snapshot())))
+                toast = "“${hit.first().name}” is now a paint layer (that edit can't be kept as vector lines)"
+                selectedStroke = null
+            }
+        }
+        history.push(edit); revision++; invalidateView(); captureTimelapse()
+    }
+
+    private fun tileLayers(e: Edit): List<Layer> = when (e) {
+        is com.silpa.engine.TileEdit -> listOf(e.layer)
+        is com.silpa.engine.CompoundEdit -> e.parts.flatMap(::tileLayers)
+        else -> emptyList()
+    }
+
+    // ---------------- Comic books ----------------
+
+    /** Pages of the book this artwork belongs to (empty for a single artwork). */
+    var bookPages by mutableStateOf<List<com.silpa.engine.ProjectInfo>>(emptyList()); private set
+    val currentProjectId get() = projectId
+
+    private fun refreshPages(d: Document? = doc) {
+        val b = d?.book ?: run { bookPages = emptyList(); return }
+        viewModelScope.launch { bookPages = withContext(Dispatchers.IO) { store.bookPages(b) } }
+    }
+
+    fun openPage(id: String) {
+        if (id == projectId) return
+        if (floating != null) commitTransform(); if (shapePending) finishShape()
+        saveNow(); open(id)
+    }
+
+    fun addPage() {
+        val id = projectId ?: return
+        saveNow()
+        viewModelScope.launch {
+            val nid = withContext(Dispatchers.IO) { store.addPage(id) }
+            refreshPages(); openPage(nid); toast = "Page added"
+        }
+    }
+
+    fun movePage(id: String, delta: Int) { viewModelScope.launch { withContext(Dispatchers.IO) { store.movePage(id, delta) }; refreshPages() } }
+
+    fun deletePage(id: String) {
+        if (bookPages.size <= 1) { toast = "A book needs at least one page"; return }
+        val current = id == projectId
+        viewModelScope.launch {
+            if (current) { saveJob?.cancel(); dirty.clear() }
+            val next = withContext(Dispatchers.IO) { store.removePage(id) }
+            refreshPages()
+            if (current && next != null) { projectId = null; open(next) }
+            toast = "Page deleted"
+        }
+    }
+
+    /** Whole book as one PDF or CBZ; pages render one at a time. */
+    fun exportBook(cbz: Boolean, onReady: (java.io.File, String) -> Unit) {
+        val d = doc ?: return; val b = d.book ?: return
+        saveNow()
+        busy = "Exporting book…"
+        viewModelScope.launch {
+            runCatching {
+                kotlinx.coroutines.delay(300) // let the autosave of this page land
+                withContext(Dispatchers.IO) {
+                    val pages = store.bookPages(b)
+                    val name = d.bookName.replace(Regex("[^A-Za-z0-9 _-]"), "").ifBlank { "Comic" }
+                    val f = java.io.File(java.io.File(getApplication<Application>().cacheDir, "share").apply { mkdirs() }, name + if (cbz) ".cbz" else ".pdf")
+                    f.outputStream().buffered().use { out ->
+                        if (cbz) com.silpa.engine.Export.cbz(pages.size, out) { store.renderPage(pages[it].id) }
+                        else com.silpa.engine.Export.pdfPages(pages.size, out) { store.renderPage(pages[it].id) }
+                    }
+                    f
+                }
+            }.onSuccess { onReady(it, if (cbz) "application/vnd.comicbook+zip" else "application/pdf") }
+                .onFailure { toast = if (it is OutOfMemoryError) tooBig else "Export failed: ${it.message}" }
+            busy = null
+        }
+    }
+
+    // ---------------- Vector layers ----------------
+
+    private var vectorOp = false
+    private var vectorTarget: Layer? = null
+    private var vectorErasing = false
+    private var vectorBase: Triple<Map<Long, android.graphics.Bitmap?>, com.silpa.engine.DocState, List<com.silpa.engine.VStroke>>? = null
+    /** Index of the stroke picked with the Move tool on a vector layer (null = whole layer). */
+    var selectedStroke by mutableStateOf<Int?>(null)
+    val activeIsVector get() = doc?.active?.isVector == true && !editingMask
+
+    fun addVectorLayer() = structure("New vector layer") { d ->
+        d.layers.add(d.activeIndex + 1, d.newLayer("Vector ${d.layers.count { it.isVector } + 1}").also { it.vector = emptyList() }); d.activeIndex++
+    }
+
+    fun rasterizeVector(i: Int) = structure("Rasterize vector") { it.layers[i].vector = null }.also { selectedStroke = null }
+
+    private fun recordsVector(l: Layer) = l.vector != null && !editingMask && !selection.active && !l.alphaLock
+
+    /** Redraw a vector layer's pixels from its strokes. */
+    private fun rerenderVector(l: Layer) {
+        for (k in l.tiles.keys.toList()) l.set(k, null)
+        l.vector?.forEach { strokes.replay(l, it) }
+        invalidateView()
+    }
+
+    private fun vectorBegin(l: Layer) { val d = doc ?: return; vectorBase = Triple(HashMap(l.tiles), d.snapshot(), l.vector ?: emptyList()) }
+
+    private fun vectorCommit(l: Layer, label: String) {
+        val d = doc ?: return; val (beforeTiles, beforeS, base) = vectorBase ?: return
+        vectorBase = null
+        if (l.vector === base) return
+        val after = HashMap(l.tiles); val keys = beforeTiles.keys + after.keys
+        val te = com.silpa.engine.TileEdit(label, l, keys.associateWith { beforeTiles[it] }, keys.associateWith { after[it] })
+        vectorOp = true
+        try { commit(com.silpa.engine.CompoundEdit(label, listOf(te, StructureEdit(label, d, beforeS, d.snapshot())))) } finally { vectorOp = false }
+    }
+
+    private fun vectorEdit(label: String, f: (List<com.silpa.engine.VStroke>) -> List<com.silpa.engine.VStroke>) {
+        val l = doc?.active?.takeIf { it.isVector } ?: return
+        vectorBegin(l); l.vector = f(l.vector!!); rerenderVector(l); vectorCommit(l, label)
+    }
+
+    private fun onSelected(f: (com.silpa.engine.VStroke) -> com.silpa.engine.VStroke): (List<com.silpa.engine.VStroke>) -> List<com.silpa.engine.VStroke> = { list ->
+        val s = selectedStroke; list.mapIndexed { i, v -> if (s == null || i == s) f(v) else v }
+    }
+
+    fun vectorDeleteSelected() { val s = selectedStroke ?: return; vectorEdit("Delete line") { it.filterIndexed { i, _ -> i != s } }; selectedStroke = null }
+    fun vectorRecolor() = vectorEdit("Recolour line", onSelected { it.withColor(color) })
+    fun vectorWidth(factor: Float) = vectorEdit(if (factor > 1) "Thicker line" else "Thinner line", onSelected { it.withSize(it.brush.size * factor) })
+    fun vectorSmooth() = vectorEdit("Smooth line", onSelected { it.smoothed() })
+    fun vectorRebrush() = vectorEdit("Change brush", onSelected { com.silpa.engine.VStroke(it.points, brush.copy(size = it.brush.size), it.color, it.transforms, it.filled) })
+
+    /** Tap with the Move tool: pick the nearest line within reach, or none. */
+    fun vectorPick(x: Float, y: Float, reach: Float) {
+        val list = doc?.active?.vector ?: return
+        selectedStroke = list.indices.minByOrNull { list[it].distanceTo(x, y) }?.takeIf { list[it].distanceTo(x, y) < reach }
+        invalidateView()
+    }
+
+    private var vectorLive = Matrix()
+    fun vectorDragBegin() { val l = doc?.active?.takeIf { it.isVector } ?: return; vectorBegin(l); vectorLive = Matrix() }
+    /** Apply [m] (doc space) on top of the drag so far: moves/scales/rotates the picked line, or every line. */
+    fun vectorDragBy(m: Matrix) {
+        val l = doc?.active?.takeIf { it.isVector } ?: return; val base = vectorBase?.third ?: return
+        vectorLive.postConcat(m)
+        val v = FloatArray(9); vectorLive.getValues(v)
+        val scale = kotlin.math.sqrt(kotlin.math.abs(v[0] * v[4] - v[1] * v[3]))
+        val s = selectedStroke
+        l.vector = base.mapIndexed { i, st -> if (s == null || i == s) st.map(vectorLive, scale) else st }
+        rerenderVector(l)
+    }
+    fun vectorDragCancel() {
+        val l = doc?.active ?: return; val b = vectorBase ?: return
+        l.vector = b.third; rerenderVector(l); vectorBase = null
+    }
+    fun vectorDragEnd() { val l = doc?.active?.takeIf { it.isVector } ?: return; vectorCommit(l, if (selectedStroke != null) "Move line" else "Move lines") }
+
+    private fun vectorEraseAt(x: Float, y: Float) {
+        val l = doc?.active ?: return; val list = l.vector ?: return
+        val r = (toolBrush[Tool.Eraser]?.size ?: 20f) / 2
+        val keep = list.filter { it.distanceTo(x, y) > r }
+        if (keep.size != list.size) { l.vector = keep; rerenderVector(l) }
     }
 
     private fun captureTimelapse() {
@@ -285,11 +515,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun undo() {
+        selectedStroke = null
         if (floating != null) { cancelTransform(); return }
         if (shapePending) { if (drawMode == DrawMode.Polygon && shapePoints.size > 1) { shapePoints = shapePoints.dropLast(1); renderShape(null) } else cancelShape(); return }
         if (history.undo()) { revision++; invalidateView() }
     }
-    fun redo() { if (history.redo()) { revision++; invalidateView() } }
+    fun redo() { selectedStroke = null; if (history.redo()) { revision++; invalidateView() } }
     fun undoTo(n: Int) { history.undoTo(n); revision++; invalidateView() }
 
     // ---------------- Brushes & color ----------------
@@ -429,6 +660,49 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setStylusOnlyPref(v: Boolean) { stylusOnly = v; prefs.edit().putBoolean("stylusOnly", v).apply() }
     fun setLeftHandedPref(v: Boolean) { leftHanded = v; prefs.edit().putBoolean("leftHanded", v).apply() }
+    /** Panels pinned into the side dock on large screens (top to bottom). */
+    var docked by mutableStateOf(prefs.getString("docked", "")!!.split(",").filter { it.isNotBlank() }.mapNotNull { runCatching { Panel.valueOf(it) }.getOrNull() }); private set
+    var savedWorkspaces by mutableStateOf(prefs.getString("workspaces", "")!!.split(";").filter { it.isNotBlank() }.mapNotNull(Workspace::decode)); private set
+    private fun saveDock() { prefs.edit().putString("docked", docked.joinToString(",")).apply() }
+    fun dock(p: Panel) {
+        if (p == Panel.None || p in docked) return
+        docked = (docked + p).takeLast(3); if (panel == p) panel = Panel.None; saveDock()
+    }
+    fun undock(p: Panel) { docked = docked - p; saveDock() }
+    fun moveDocked(p: Panel, up: Boolean) {
+        val i = docked.indexOf(p); val j = if (up) i - 1 else i + 1
+        if (i < 0 || j !in docked.indices) return
+        docked = docked.toMutableList().also { java.util.Collections.swap(it, i, j) }; saveDock()
+    }
+    fun applyWorkspace(w: Workspace) { docked = w.docked; saveDock(); setLeftHandedPref(w.leftHanded); panel = Panel.None; toast = "Workspace: ${w.name}" }
+    fun saveWorkspace(name: String) {
+        val n = name.trim().replace("|", "").replace(";", "").ifBlank { return }
+        savedWorkspaces = savedWorkspaces.filter { it.name != n } + Workspace(n, docked, leftHanded)
+        prefs.edit().putString("workspaces", savedWorkspaces.joinToString(";") { it.encode() }).apply()
+        toast = "Saved workspace “$n”"
+    }
+    fun deleteWorkspace(w: Workspace) {
+        savedWorkspaces = savedWorkspaces - w
+        prefs.edit().putString("workspaces", savedWorkspaces.joinToString(";") { it.encode() }).apply()
+    }
+
+    var lowLatencyInk by mutableStateOf(prefs.getBoolean("lowLatencyInk", true)); private set
+    fun setLowLatencyInkPref(v: Boolean) { lowLatencyInk = v; prefs.edit().putBoolean("lowLatencyInk", v).apply() }
+    var showLatency by mutableStateOf(prefs.getBoolean("showLatency", false)); private set
+    fun setShowLatencyPref(v: Boolean) { showLatency = v; prefs.edit().putBoolean("showLatency", v).apply() }
+
+    /**
+     * Head of the current stroke for the front-buffer ink preview: (x, y, diameter, colour) in doc space,
+     * or null when this stroke can't be previewed exactly (textured brush, selection, alpha lock, mask, symmetry…).
+     */
+    fun inkHead(): FloatArray? {
+        if (!lowLatencyInk || !strokes.isActive || !strokes.solidInk) return null
+        val d = doc ?: return null; val l = d.active
+        if (selection.active || editingMask || l.alphaLock || l.opacity < 0.99f || !l.visible || l.clipping || tool != Tool.Brush) return null
+        if (l.blend != com.silpa.engine.SilpaBlend.Normal) return null
+        val h = strokes.inkHead()
+        return floatArrayOf(h[0], h[1], h[2], Float.fromBits(strokes.inkColor))
+    }
 
     // ---------------- Painting ----------------
 
@@ -482,22 +756,43 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
         val b = when { eraserTip -> toolBrush[Tool.Eraser]!!; else -> brush }
         strokeStart = PointF(p.x, p.y); lockedDir = null
+        if (recordsVector(l) && (eraserTip || tool == Tool.Eraser)) {
+            // Vector eraser: removes whole lines it touches.
+            vectorErasing = true; vectorBegin(l); vectorEraseAt(p.x, p.y); selectedStroke = null; return true
+        }
+        vectorTarget = if (recordsVector(l) && b.mode == BrushMode.Paint && tool != Tool.Clone) l else null
         strokes.begin(l, b, color, symmetry, b.smoothing, p)
         invalidateView(); return true
     }
 
-    fun strokeMove(p: StrokePoint) { if (strokes.isActive) { strokes.add(constrain(p)); invalidateView() } }
+    fun strokeMove(p: StrokePoint) {
+        if (vectorErasing) { vectorEraseAt(p.x, p.y); return }
+        if (strokes.isActive) { strokes.add(constrain(p)); invalidateView() }
+    }
     fun strokeHold(): Boolean = strokes.isActive && strokes.snapToShape().also { if (it) invalidateView() }
     /** Where the clone stamp is currently sampling from (for the on-canvas crosshair). */
     fun cloneSampleAt(x: Float, y: Float): PointF? = cloneOffset?.let { PointF(x + it.x, y + it.y) } ?: cloneSource
 
     fun strokeEnd() {
+        if (vectorErasing) { vectorErasing = false; doc?.active?.let { vectorCommit(it, "Erase lines") }; strokeStart = null; return }
         if (!strokes.isActive) return
+        val target = vectorTarget; vectorTarget = null
+        val v = if (target != null) strokes.toVector() else null
         val e = strokes.end()
         if (e != null && brush.mode == BrushMode.Paint && !editingMask) rememberColor(color)
-        commit(e); strokeStart = null
+        val d = doc
+        if (target != null && v != null && e != null && d != null) {
+            val before = d.snapshot(); target.vector = (target.vector ?: emptyList()) + v
+            vectorOp = true
+            try { commit(com.silpa.engine.CompoundEdit(e.label, listOf(e, StructureEdit(e.label, d, before, d.snapshot())))) } finally { vectorOp = false }
+        } else commit(e)
+        strokeStart = null
     }
-    fun strokeCancel() { strokes.cancel(); strokeStart = null; invalidateView() }
+    fun strokeCancel() {
+        if (vectorErasing) { vectorErasing = false; val l = doc?.active; vectorBase?.let { b -> if (l != null) { l.vector = b.third; rerenderVector(l) } }; vectorBase = null }
+        vectorTarget = null
+        strokes.cancel(); strokeStart = null; invalidateView()
+    }
     val strokeActive get() = ::strokes.isInitialized && strokes.isActive
 
     // ---------------- Shapes ----------------
@@ -589,9 +884,17 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun closePolygon() { if (drawMode == DrawMode.Polygon && shapePoints.size >= 3) { renderShape(null, closedPolygon = true); commitShape() } }
 
     private fun commitShape() {
+        val l = doc?.active
+        val v = if (l != null && recordsVector(l) && brush.mode == BrushMode.Paint) strokes.toVector() else null
         val e = strokes.end()
         shapePoints = emptyList(); shapePending = false
-        if (e != null) { rememberColor(color); commit(e) } else invalidateView()
+        val d = doc
+        if (e != null && v != null && l != null && d != null) {
+            rememberColor(color)
+            val before = d.snapshot(); l.vector = (l.vector ?: emptyList()) + v
+            vectorOp = true
+            try { commit(com.silpa.engine.CompoundEdit(e.label, listOf(e, StructureEdit(e.label, d, before, d.snapshot())))) } finally { vectorOp = false }
+        } else if (e != null) { rememberColor(color); commit(e) } else invalidateView()
     }
 
     fun cancelShape() { strokes.cancel(); shapePoints = emptyList(); shapePending = false; invalidateView() }
@@ -722,6 +1025,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val d = doc ?: return false
         if (floating != null) return true
         val l = d.active
+        if (l.isVector && !editingMask) return false
         if (!l.isRaster) { toast = "Pick a paint layer to move (folders and adjustments can't be transformed)"; return false }
         if (l.locked) { toast = "“${l.name}” is locked"; return false }
         val f = runCatching { Ops.lift(l, selection, d) }.getOrElse { toast = if (it is OutOfMemoryError) tooBig else "Couldn't start transform"; return false }
@@ -730,6 +1034,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         compositor.liftedLayer = l; compositor.liftedTiles = f.remainder; compositor.invalidateAll()
         val r = f.origin
         corners = floatArrayOf(r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom)
+        if (transformMode == TransformMode.Warp || transformMode == TransformMode.Liquify) chooseTransformMode(transformMode)
         invalidateView(); return true
     }
 
@@ -739,7 +1044,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         return Matrix().apply { setPolyToPoly(floatArrayOf(0f, 0f, w, 0f, w, h, 0f, h), 0, corners, 0, 4) }
     }
 
-    fun transformBy(m: Matrix) { val c = corners.copyOf(); m.mapPoints(c); corners = c; invalidateView() }
+    fun transformBy(m: Matrix) {
+        val c = corners.copyOf(); m.mapPoints(c); corners = c
+        mesh?.let { it.transform(m); meshVersion++ }
+        warpBase?.transform(m)
+        if (mesh != null) { val h = warpHandles.copyOf(); m.mapPoints(h); warpHandles = h; m.mapPoints(restHandles) }
+        invalidateView()
+    }
 
     fun moveCorner(i: Int, x: Float, y: Float) {
         val c = corners.copyOf()
@@ -756,6 +1067,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 val s = hypot(x - ox, y - oy) / hypot(c[i * 2] - ox, c[i * 2 + 1] - oy).coerceAtLeast(1f)
                 Matrix().apply { setScale(s, s, ox, oy) }.mapPoints(c)
             }
+            TransformMode.Warp, TransformMode.Liquify -> return
+        }
+        if (mesh != null) {
+            val m = Matrix().apply { setPolyToPoly(corners, 0, c, 0, 4) }
+            mesh?.transform(m); warpBase?.transform(m)
+            val h = warpHandles.copyOf(); m.mapPoints(h); warpHandles = h; m.mapPoints(restHandles); meshVersion++
         }
         corners = c; invalidateView()
     }
@@ -763,7 +1080,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun transformCenter(): PointF = PointF((corners[0] + corners[2] + corners[4] + corners[6]) / 4, (corners[1] + corners[3] + corners[5] + corners[7]) / 4)
     fun flip(horizontal: Boolean) { val c = transformCenter(); transformBy(Matrix().apply { if (horizontal) setScale(-1f, 1f, c.x, c.y) else setScale(1f, -1f, c.x, c.y) }) }
     fun rotate90() { val c = transformCenter(); transformBy(Matrix().apply { setRotate(90f, c.x, c.y) }) }
-    fun resetTransform() { floating?.origin?.let { r -> corners = floatArrayOf(r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom); invalidateView() } }
+    fun resetTransform() {
+        floating?.origin?.let { r -> corners = floatArrayOf(r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom) }
+        mesh = null; warpBase = null
+        if (transformMode == TransformMode.Warp || transformMode == TransformMode.Liquify) chooseTransformMode(transformMode)
+        meshVersion++; invalidateView()
+    }
     fun fitTransformToCanvas() {
         val d = doc ?: return; val f = floating ?: return
         val s = minOf(d.width.toFloat() / f.bitmap.width, d.height.toFloat() / f.bitmap.height)
@@ -776,7 +1098,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val d = doc ?: return; val f = floating ?: return
         val target = compositor.liftedLayer ?: d.active
         val m = transformMatrix()
-        val e = Ops.commitTransform(target, f, m, d)
+        val warped = mesh
+        val e = if (warped != null) Ops.commitWarp(target, f, warped, d, if (transformMode == TransformMode.Liquify) "Liquify" else "Warp")
+            else Ops.commitTransform(target, f, m, d)
+        if (warped != null && target.text != null) { target.text = null; toast = "Warped text is now pixels" }
         // Text stays editable if it was only moved; scaling/rotating turns it into pixels.
         target.text?.let { spec ->
             val v = FloatArray(9); m.getValues(v)
@@ -785,14 +1110,14 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             target.text = if (pureMove) spec.copy(x = spec.x + (v[2] - f.origin.left), y = spec.y + (v[5] - f.origin.top)) else null.also { toast = "Text was scaled or rotated, so it's now pixels" }
         }
         compositor.liftedLayer = null; compositor.liftedTiles = emptyMap(); compositor.invalidateAll()
-        floating = null
+        floating = null; mesh = null; warpBase = null; transformMode = TransformMode.Uniform
         if (selection.active) { val before = selection.snapshot(); selection.clear(); commit(com.silpa.engine.CompoundEdit("Transform", listOf(e, SelectionEdit(selection, before, selection.snapshot())))) }
         else commit(e)
     }
 
     fun cancelTransform() {
         compositor.liftedLayer = null; compositor.liftedTiles = emptyMap(); compositor.invalidateAll()
-        floating = null; invalidateView()
+        floating = null; mesh = null; warpBase = null; transformMode = TransformMode.Uniform; invalidateView()
     }
 
     // ---------------- Layers ----------------
@@ -1125,8 +1450,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun flipCanvas(horizontal: Boolean) {
         val d = doc ?: return
-        val edits = d.layers.mapNotNull { Ops.flipLayer(it, d, horizontal) }
-        if (edits.isNotEmpty()) commit(com.silpa.engine.CompoundEdit(if (horizontal) "Flip canvas" else "Flip canvas vertically", edits))
+        val before = d.snapshot()
+        val edits = d.layers.mapNotNull { Ops.flipLayer(it, d, horizontal) }.toMutableList<Edit>()
+        val m = Matrix().apply { if (horizontal) setScale(-1f, 1f, d.width / 2f, d.height / 2f) else setScale(1f, -1f, d.width / 2f, d.height / 2f) }
+        d.layers.filter { it.isVector }.forEach { l -> l.vector = l.vector!!.map { it.map(m) } }
+        if (d.layers.any { it.isVector }) edits += StructureEdit("Flip lines", d, before, d.snapshot())
+        vectorOp = true
+        try { if (edits.isNotEmpty()) commit(com.silpa.engine.CompoundEdit(if (horizontal) "Flip canvas" else "Flip canvas vertically", edits)) } finally { vectorOp = false }
     }
 
     fun renameArtwork(name: String) { val d = doc ?: return; d.name = name.ifBlank { "Untitled" }; d.structureChanged(); toast = "Renamed to “${d.name}”" }
@@ -1245,6 +1575,24 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             busy = null
             toast = r.fold({ "Exported ${f.label}" }, { "Export failed: ${it.message}" })
             if (r.isSuccess) then?.invoke()
+        }
+    }
+
+    /** Short timelapse MP4 for a gallery post (null when nothing was recorded). Kept small: ≤ 600 frames at 720px. */
+    suspend fun timelapseForGallery(): ByteArray? {
+        val id = projectId ?: return null
+        val last = compositor.renderPreview(720)
+        return withContext(Dispatchers.IO) {
+            val files = store.timelapseDir(id).listFiles()?.sortedBy { it.name }.orEmpty()
+            if (files.size < 5) return@withContext null
+            val first = BitmapFactory.decodeFile(files.first().path) ?: return@withContext null
+            val tmp = File(getApplication<Application>().cacheDir, "gallery-timelapse.mp4")
+            val enc = Mp4Encoder(tmp, first.width.coerceAtLeast(320), first.height.coerceAtLeast(320), 30)
+            val step = maxOf(1, files.size / 600)
+            files.filterIndexed { i, _ -> i % step == 0 }.forEach { fl -> BitmapFactory.decodeFile(fl.path)?.let { enc.add(it); it.recycle() } }
+            repeat(30) { enc.add(last) }
+            enc.finish()
+            tmp.readBytes().also { tmp.delete() }.takeIf { it.size < 45_000_000 }
         }
     }
 

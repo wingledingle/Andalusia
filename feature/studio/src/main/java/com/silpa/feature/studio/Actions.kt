@@ -57,6 +57,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -379,7 +381,7 @@ private fun ShareTab(vm: StudioViewModel, share: (java.io.File, String) -> Unit)
     var posting by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     if (gallery != null) {
         ActionRow("Post to Silpa Gallery", "Share this artwork with the community (reviewed before it appears)") { posting = vm.compositor.renderPreview(2048) }
-        posting?.let { art -> com.silpa.feature.gallery.PostToGalleryDialog(gallery, art, vm.doc?.name ?: "Untitled", onDone = { msg -> posting = null; vm.toast = msg }) { posting = null } }
+        posting?.let { art -> com.silpa.feature.gallery.PostToGalleryDialog(gallery, art, vm.doc?.name ?: "Untitled", onDone = { msg -> posting = null; vm.toast = msg }, timelapse = vm::timelapseForGallery) { posting = null } }
         Header("Export")
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri -> val f = pending; if (uri != null && f != null) vm.export(f, uri) }
@@ -403,6 +405,28 @@ private fun PrefsTab(vm: StudioViewModel) {
         Switch(vm.stylusOnly, vm::setStylusOnlyPref)
     }
     Row(verticalAlignment = Alignment.CenterVertically) { Text("Left-handed layout", Modifier.weight(1f)); Switch(vm.leftHanded, vm::setLeftHandedPref) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { Text("Low-latency ink"); Text("Pens and liners draw straight to the screen's front buffer", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Switch(vm.lowLatencyInk, vm::setLowLatencyInkPref)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { Text("Show ink latency"); Text("Time from pen input to drawing, shown on the canvas", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Switch(vm.showLatency, vm::setShowLatencyPref)
+    }
+    Header("Workspaces")
+    Text("On tablets and Chromebooks, pin panels to the side with the pin button. A workspace remembers which panels are pinned and which hand the tools are for.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        (Workspace.builtIns + vm.savedWorkspaces).forEach { w ->
+            androidx.compose.material3.InputChip(selected = vm.docked == w.docked && vm.leftHanded == w.leftHanded, onClick = { vm.applyWorkspace(w) }, label = { Text(w.name) },
+                trailingIcon = if (w.builtIn) null else ({ Text("✕", Modifier.clickable { vm.deleteWorkspace(w) }.padding(2.dp).semantics { contentDescription = "Delete ${w.name}" }) }))
+        }
+    }
+    var wsName by remember { mutableStateOf("") }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(wsName, { wsName = it.take(24) }, Modifier.weight(1f), singleLine = true, placeholder = { Text("Workspace name") })
+        TextButton({ vm.saveWorkspace(wsName); wsName = "" }, enabled = wsName.isNotBlank()) { Text("Save current") }
+    }
     Header("Appearance")
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         com.silpa.core.design.ThemeChoice.entries.forEach { t -> FilterChip(com.silpa.core.design.SilpaSettings.theme == t, { com.silpa.core.design.SilpaSettings.chooseTheme(t) }, { Text(t.label) }) }

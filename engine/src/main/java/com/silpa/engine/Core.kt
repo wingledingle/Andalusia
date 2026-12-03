@@ -65,6 +65,51 @@ data class TextSpec(
     val align: Int, val outline: Boolean, val color: Int, val x: Float, val y: Float,
 )
 
+/**
+ * One stroke on a vector layer: the path it was laid along (x, y, pressure, tilt, velocity per point),
+ * the brush and colour, and the symmetry transforms that were active. Immutable, so undo snapshots can share it.
+ */
+class VStroke(val points: FloatArray, val brush: BrushSettings, val color: Int, val transforms: List<FloatArray>, val filled: Boolean) : java.io.Serializable {
+    val count get() = points.size / 5
+    fun map(m: android.graphics.Matrix, widthScale: Float = 1f): VStroke {
+        val out = points.copyOf(); val pt = FloatArray(2)
+        for (i in 0 until count) { pt[0] = out[i * 5]; pt[1] = out[i * 5 + 1]; m.mapPoints(pt); out[i * 5] = pt[0]; out[i * 5 + 1] = pt[1] }
+        val b = if (widthScale != 1f) brush.copy(size = (brush.size * widthScale).coerceIn(0.5f, 2000f)) else brush
+        // Symmetry planes move with the strokes: T' = M · T · M⁻¹.
+        val inv = android.graphics.Matrix(); m.invert(inv)
+        val tr = transforms.map { t -> android.graphics.Matrix(m).apply { preConcat(android.graphics.Matrix().apply { setValues(t) }); preConcat(inv) }.let { r -> FloatArray(9).also(r::getValues) } }
+        return VStroke(out, b, color, tr, filled)
+    }
+    fun withColor(c: Int) = VStroke(points, brush, c, transforms, filled)
+    fun withSize(s: Float) = VStroke(points, brush.copy(size = s.coerceIn(0.5f, 2000f)), color, transforms, filled)
+    /** Gentle smoothing of the path (keeps the ends). */
+    fun smoothed(): VStroke {
+        if (count < 3 || filled) return this
+        val out = points.copyOf()
+        for (i in 1 until count - 1) for (c in 0..1) out[i * 5 + c] = (points[(i - 1) * 5 + c] + 2 * points[i * 5 + c] + points[(i + 1) * 5 + c]) / 4
+        return VStroke(out, brush, color, transforms, filled)
+    }
+    /** Distance from (x, y) to this stroke's path, in doc pixels (through every symmetry copy). */
+    fun distanceTo(x: Float, y: Float): Float {
+        var best = Float.MAX_VALUE
+        val inv = android.graphics.Matrix(); val pt = floatArrayOf(x, y)
+        for (t in transforms.ifEmpty { listOf(null) }) {
+            pt[0] = x; pt[1] = y
+            if (t != null) { val m = android.graphics.Matrix().apply { setValues(t) }; if (m.invert(inv)) inv.mapPoints(pt) }
+            for (i in 0 until count) {
+                val ax = points[i * 5]; val ay = points[i * 5 + 1]
+                val bx = if (i + 1 < count) points[(i + 1) * 5] else ax; val by = if (i + 1 < count) points[(i + 1) * 5 + 1] else ay
+                val dx = bx - ax; val dy = by - ay; val l2 = dx * dx + dy * dy
+                val tt = if (l2 == 0f) 0f else (((pt[0] - ax) * dx + (pt[1] - ay) * dy) / l2).coerceIn(0f, 1f)
+                val ex = ax + dx * tt - pt[0]; val ey = ay + dy * tt - pt[1]
+                best = minOf(best, kotlin.math.sqrt(ex * ex + ey * ey))
+            }
+        }
+        return best - brush.size / 2
+    }
+    private companion object { private const val serialVersionUID = 1L }
+}
+
 data class LayerProps(
     val name: String,
     val visible: Boolean,
@@ -82,6 +127,8 @@ data class LayerProps(
     val text: TextSpec? = null,
     /** Mask pixels: painted areas hide this layer. Null = no mask. */
     val mask: Layer? = null,
+    /** Non-null on vector layers: the strokes that make up the layer's pixels. */
+    val vector: List<VStroke>? = null,
 )
 
 class Layer(val id: String, var name: String, val width: Int, val height: Int) {
@@ -100,6 +147,8 @@ class Layer(val id: String, var name: String, val width: Int, val height: Int) {
     var adjust: AdjustSpec? = null
     var text: TextSpec? = null
     var mask: Layer? = null
+    var vector: List<VStroke>? = null
+    val isVector get() = vector != null
     val isGroup get() = kind == LayerKind.Group
     val isAdjustment get() = kind == LayerKind.Adjustment
     val isRaster get() = kind == LayerKind.Raster
@@ -118,11 +167,11 @@ class Layer(val id: String, var name: String, val width: Int, val height: Int) {
     fun touched(k: Long) { listener?.invoke(this, k) }
 
     var props: LayerProps
-        get() = LayerProps(name, visible, opacity, blend, alphaLock, clipping, locked, reference, kind, groupId, collapsed, adjust, text, mask)
+        get() = LayerProps(name, visible, opacity, blend, alphaLock, clipping, locked, reference, kind, groupId, collapsed, adjust, text, mask, vector)
         set(p) {
             name = p.name; visible = p.visible; opacity = p.opacity; blend = p.blend
             alphaLock = p.alphaLock; clipping = p.clipping; locked = p.locked; reference = p.reference
-            kind = p.kind; groupId = p.groupId; collapsed = p.collapsed; adjust = p.adjust; text = p.text; mask = p.mask
+            kind = p.kind; groupId = p.groupId; collapsed = p.collapsed; adjust = p.adjust; text = p.text; mask = p.mask; vector = p.vector
         }
 
     fun duplicate(newName: String = "$name copy"): Layer {
@@ -205,6 +254,10 @@ class Document(val width: Int, val height: Int) {
     /** In animation mode every layer is one frame, Procreate-style. */
     var currentFrame = 0
     var name = "Untitled"
+    /** Comic books: pages are separate projects sharing a book id, ordered by [page]. */
+    var book: String? = null
+    var bookName = ""
+    var page = 0
 
     val tilesX get() = (width + TILE - 1) / TILE
     val tilesY get() = (height + TILE - 1) / TILE

@@ -29,4 +29,5 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.motionprediction)
+    implementation(libs.androidx.graphics.core)
 }

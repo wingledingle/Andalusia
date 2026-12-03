@@ -75,6 +75,7 @@ import compose.icons.tablericons.Lock
 import compose.icons.tablericons.Photo
 import compose.icons.tablericons.Plus
 import compose.icons.tablericons.Typography
+import compose.icons.tablericons.VectorBeizer2
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -107,6 +108,7 @@ fun LayersPanel(vm: StudioViewModel, close: () -> Unit) {
             IconButton({ addMenu = true }) { Icon(TablerIcons.Plus, "Add") }
             DropdownMenu(addMenu, { addMenu = false }) {
                 DropdownMenuItem({ Text(if (anim) "New frame" else "New layer") }, { addMenu = false; vm.addLayer() })
+                if (!anim) DropdownMenuItem({ Text("New vector layer") }, { addMenu = false; vm.addVectorLayer() })
                 if (!anim) {
                     DropdownMenuItem({ Text("New folder (with current layer)") }, { addMenu = false; vm.addFolder() })
                     DropdownMenuItem({ Text("Adjustment layer…") }, { addMenu = false; pickAdjust = true })
@@ -201,7 +203,7 @@ private fun subtitle(l: Layer) = when {
     l.isAdjustment -> "Adjustment · ${(l.opacity * 100).roundToInt()}%"
     else -> buildString {
         append(l.blend.label); append(" · "); append((l.opacity * 100).roundToInt()); append('%')
-        if (l.text != null) append(" · text"); if (l.clipping) append(" · clipped"); if (l.alphaLock) append(" · α-lock")
+        if (l.text != null) append(" · text"); if (l.isVector) append(" · vector ${l.vector!!.size}"); if (l.clipping) append(" · clipped"); if (l.alphaLock) append(" · α-lock")
         if (l.reference) append(" · reference"); if (l.locked) append(" · locked")
     }
 }
@@ -215,6 +217,7 @@ private fun LayerThumb(vm: StudioViewModel, l: Layer) {
             else -> {
                 val thumb = remember(l.id, vm.layerVersions[l.id], vm.doc?.width) { vm.layerThumb(l, 120).asImageBitmap() }
                 Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                if (l.isVector) Icon(TablerIcons.VectorBeizer2, "Vector layer", Modifier.align(Alignment.BottomEnd).size(16.dp).background(Color(0xCC1F3FD1), RoundedCornerShape(4.dp)).padding(1.dp), tint = Color.White)
                 if (l.text != null) Icon(TablerIcons.Typography, "Text layer", Modifier.align(Alignment.BottomEnd).size(16.dp).background(Color(0xCC1F3FD1), RoundedCornerShape(4.dp)).padding(1.dp), tint = Color.White)
             }
         }
@@ -263,6 +266,7 @@ private fun LayerOptions(vm: StudioViewModel, i: Int, l: Layer, onRename: () -> 
             TextButton({ vm.moveLayer(i, i - 1) }, enabled = i > 0) { Text("Move down") }
             if (l.isRaster) {
                 if (l.text != null) { TextButton(onEditText) { Text("Edit text") }; TextButton({ vm.rasterizeText(i) }) { Text("Rasterize") } }
+                if (l.isVector) TextButton({ vm.rasterizeVector(i) }) { Text("Rasterize vector") }
                 TextButton({ vm.selectLayerContents(i); vm.tool = Tool.Select }) { Text("Select") }
                 TextButton({ vm.copySelectionToClipboard() }) { Text("Copy") }
                 TextButton({ vm.fillLayer(i) }) { Text("Fill") }

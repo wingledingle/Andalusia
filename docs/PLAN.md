@@ -3,7 +3,7 @@
 A professional drawing app for Android (phones, tablets, foldables and ChromeOS), Android 10 and up.
 
 ## Decisions
-- **Business model:** one free app, with ads. A one-time **Silpa Pro** in-app purchase removes ads and unlocks Pro extras.
+- **Business model:** one free app, with ads. A one-time **Silpa Pro** in-app purchase removes ads. Nothing else is locked.
 - **Gallery comes last.** No accounts or server setup until everything else is built.
 - **Icon:** your image, used exactly as provided.
 - **Minimum Android version:** Android 10 (API 29). Silpa targets the latest Android and uses the newest features where the device supports them.
@@ -104,7 +104,7 @@ Sources: Android Accessibility guide, Android window size classes, Nielsen Norma
 
 ### Free and Pro
 - **Free:** the full drawing studio and the Image Bank, with light ads.
-- **Pro (one-time purchase through Google Play):** no ads, plus premium brush packs, Pro filters and export options.
+- **Pro (one-time purchase through Google Play):** removes the ads. Every feature is in the free version.
 - **Ad rules:**
   - never shown in the studio;
   - no full-screen, video or pop-up ads;

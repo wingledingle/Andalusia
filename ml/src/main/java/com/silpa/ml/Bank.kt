@@ -111,17 +111,16 @@ class Bank private constructor(private val context: Context) {
             val main = save(bmp, a, presetCategory ?: a.category, source, presetCategory != null, null)
             val added = mutableListOf(main)
             if (splitFaces && presetCategory == null) {
-                val sx = bmp.width / 640f.coerceAtMost(bmp.width.toFloat()).let { if (it == 0f) 1f else it }
                 val scale = maxOf(bmp.width, bmp.height) / minOf(640f, maxOf(bmp.width, bmp.height).toFloat())
-                for (face in a.faces) for (part in face) {
+                for (part in a.faces.flatten() + a.hands) {
                     if (part.category == "Faces" && a.faces.size == 1 && a.category == "Faces") continue
+                    if (part.category == "Hands" && a.hands.size == 1 && a.category == "Hands") continue
                     val r = android.graphics.Rect((part.rect.left * scale).toInt(), (part.rect.top * scale).toInt(), (part.rect.right * scale).toInt().coerceAtMost(bmp.width), (part.rect.bottom * scale).toInt().coerceAtMost(bmp.height))
                     if (r.width() < 16 || r.height() < 16) continue
                     val crop = Bitmap.createBitmap(bmp, r.left, r.top, r.width(), r.height())
                     val pa = a.copy(palette = Analyzer.palette(crop), colorNames = Analyzer.palette(crop).map(Analyzer::colorName).distinct().take(3), hash = Analyzer.dHash(crop), embedding = null)
                     added += save(crop, pa, part.category, "Cut from ${main.id.take(6)}", false, main.id)
                 }
-                if (sx < 0) Unit
             }
             ImportResult.Added(added)
         } finally { _busy.value-- }

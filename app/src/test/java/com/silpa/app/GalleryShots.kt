@@ -43,7 +43,7 @@ class FakeGallery(files: List<Pair<String, File>>) : GalleryBackend {
     override suspend fun block(userId: String) = Unit
     override suspend fun unblock(userId: String) = Unit
     override suspend fun blocked() = emptySet<String>()
-    override suspend fun publish(image: ByteArray, thumb: ByteArray, width: Int, height: Int, title: String, description: String, tags: List<String>, license: License, allowBank: Boolean) = Unit
+    override suspend fun publish(image: ByteArray, thumb: ByteArray, width: Int, height: Int, title: String, description: String, tags: List<String>, license: License, allowBank: Boolean, timelapse: ByteArray?) = Unit
     override suspend fun deletePost(post: GalleryPost) = Unit
     override suspend fun deleteAccount() = Unit
     override val signedIn = true
@@ -81,7 +81,7 @@ class G3Rules : GalleryShot() { @Test fun shot() {
     val f = fake()
     compose.setContent { SilpaTheme { GalleryScreen(f) } }; settle()
     compose.onNodeWithText("Yukata girl").performClick(); settle()
-    compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("Nice!")
+    compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasText("Say something kind…")).performTextInput("Nice!")
     compose.onNodeWithText("Send").performClick(); settle()
     captureScreenRoboImage("build/audit/22_gallery_rules.png")
     assert(!f.accepted)

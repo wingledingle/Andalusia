@@ -12,7 +12,7 @@ interface Edit {
 /** Pixel edit: swaps tile bitmaps. Tiles are never shared between before/after, so this is exact. */
 class TileEdit(
     override val label: String,
-    private val layer: Layer,
+    val layer: Layer,
     private val before: Map<Long, Bitmap?>,
     private val after: Map<Long, Bitmap?>,
 ) : Edit {
@@ -39,7 +39,7 @@ class StructureEdit(override val label: String, private val doc: Document, priva
     override fun redo() = doc.restore(after)
 }
 
-class CompoundEdit(override val label: String, private val parts: List<Edit>) : Edit {
+class CompoundEdit(override val label: String, val parts: List<Edit>) : Edit {
     override val bytes = parts.sumOf { it.bytes }
     override fun undo() = parts.asReversed().forEach { it.undo() }
     override fun redo() = parts.forEach { it.redo() }
