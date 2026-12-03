@@ -129,6 +129,14 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     )
     val customBrushes = mutableStateListOf<BrushSettings>()
     var color by mutableIntStateOf(prefs.getInt("color", 0xFF1F3FD1.toInt()))
+    /** Second colour: gradients run from [color] to this; the gradient map uses both. */
+    var secondaryColor by mutableIntStateOf(prefs.getInt("color2", Color.WHITE))
+    var gradientToTransparent by mutableStateOf(true)
+    var shapesOpen by mutableStateOf(false)
+    /** While the size fader moves, the canvas shows the real brush size. */
+    var sizePreviewUntil = 0L
+    /** Last Actions tab, so the panel reopens where you left it. */
+    var actionsTab by mutableIntStateOf(0)
     val recentColors = mutableStateListOf<Int>()
     var symmetry by mutableStateOf(Symmetry())
     var guides by mutableStateOf(Guides())
@@ -335,6 +343,9 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("recent", recentColors.joinToString(",")).apply()
     }
 
+    fun swapColors() { val c = color; color = secondaryColor; secondaryColor = c; prefs.edit().putInt("color", color).putInt("color2", secondaryColor).apply() }
+    fun setSecondary(c: Int) { secondaryColor = c or 0xFF000000.toInt(); prefs.edit().putInt("color2", secondaryColor).apply() }
+
     fun setStylusOnlyPref(v: Boolean) { stylusOnly = v; prefs.edit().putBoolean("stylusOnly", v).apply() }
     fun setLeftHandedPref(v: Boolean) { leftHanded = v; prefs.edit().putBoolean("leftHanded", v).apply() }
 
@@ -494,14 +505,20 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** What the bucket and magic wand "see": reference layers if any are marked, else all layers or just the active one. */
-    private fun regionSource(d: Document): Bitmap {
+    private suspend fun regionSource(d: Document): Bitmap {
+        val snap = Ops.snapshot(d)
+        val all = fillAllLayers
+        return withContext(Dispatchers.Default) { regionFrom(snap, all) }
+    }
+
+    private fun regionFrom(d: Document, fillAll: Boolean): Bitmap {
         val refs = d.layers.filter { it.reference && it.visible }
         return when {
             refs.isNotEmpty() -> Bitmap.createBitmap(d.width, d.height, Bitmap.Config.ARGB_8888).also { out ->
                 val c = android.graphics.Canvas(out); refs.forEach { r -> val b = r.toBitmap(); c.drawBitmap(b, 0f, 0f, null); b.recycle() }
                 if (!d.active.reference) { val a = d.active.toBitmap(); c.drawBitmap(a, 0f, 0f, null); a.recycle() }
             }
-            fillAllLayers -> compositor.renderFull(paper = false)
+            fillAll -> Compositor(d, Selection(d.width, d.height)).renderFull(paper = false)
             else -> d.active.toBitmap()
         }
     }
@@ -531,7 +548,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun gradient(x0: Float, y0: Float, x1: Float, y1: Float) {
         val d = doc ?: return; val l = d.active
         if (l.locked) return
-        commit(Ops.gradient(l, d, selection, x0, y0, x1, y1, color, color and 0x00FFFFFF, fillMode == FillMode.Radial))
+        val end = if (gradientToTransparent) color and 0x00FFFFFF else secondaryColor
+        commit(Ops.gradient(l, d, selection, x0, y0, x1, y1, color, end, fillMode == FillMode.Radial))
     }
 
     // ---------------- Selection ----------------
@@ -742,7 +760,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- Filters ----------------
 
-    fun filterPreview(kind: FilterKind, v: List<Float>, src: Bitmap): Bitmap = Filters.apply(kind, v, src)
+    fun filterPreview(kind: FilterKind, v: List<Float>, src: Bitmap): Bitmap = Filters.apply(kind, v, src, secondaryColor, color)
 
     fun applyFilter(kind: FilterKind, v: List<Float>) {
         val d = doc ?: return; val l = d.active
@@ -752,7 +770,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             kotlinx.coroutines.yield()
             runCatching {
                 val full = l.toBitmap()
-                val out = withContext(Dispatchers.Default) { Filters.apply(kind, v, full) }
+                val c1 = secondaryColor; val c2 = color
+                val out = withContext(Dispatchers.Default) { Filters.apply(kind, v, full, c1, c2) }
                 commit(Ops.replaceContent(kind.label, l, out, selection, d))
             }.onFailure { toast = if (it is OutOfMemoryError) tooBig else "${kind.label} failed: ${it.message}" }
             busy = null
@@ -790,6 +809,31 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun setPerspective(n: Int) { val d = doc ?: return; guides = guides.copy(perspective = n, vps = defaultVps(d, n), assist = n > 0 || guides.assist); invalidateView() }
     fun moveVp(i: Int, x: Float, y: Float) { guides = guides.copy(vps = guides.vps.toMutableList().also { it[i] = PointF(x, y) }); invalidateView() }
     fun setSymmetryKind(k: SymmetryKind) { symmetry = symmetry.copy(kind = k); invalidateView() }
+    /** Crop or extend the canvas. [ax]/[ay] in 0..1 pick the anchor (0.5 = centre). Clears undo history. */
+    fun resizeCanvas(w: Int, h: Int, ax: Float, ay: Float) {
+        val d = doc ?: return
+        if (shapePending) finishShape(); if (floating != null) commitTransform()
+        busy = "Resizing canvas…"
+        viewModelScope.launch {
+            kotlinx.coroutines.yield()
+            runCatching {
+                val nd = Ops.resizeCanvas(d, w, h, ((w - d.width) * ax).toInt(), ((h - d.height) * ay).toInt())
+                saveJob?.cancel(); dirty.clear()
+                attach(nd); saveNow()
+                toast = "Canvas is now $w × $h"
+            }.onFailure { toast = if (it is OutOfMemoryError) tooBig else "Resize failed: ${it.message}" }
+            busy = null
+        }
+    }
+
+    fun flipCanvas(horizontal: Boolean) {
+        val d = doc ?: return
+        val edits = d.layers.mapNotNull { Ops.flipLayer(it, d, horizontal) }
+        if (edits.isNotEmpty()) commit(com.silpa.engine.CompoundEdit(if (horizontal) "Flip canvas" else "Flip canvas vertically", edits))
+    }
+
+    fun renameArtwork(name: String) { val d = doc ?: return; d.name = name.ifBlank { "Untitled" }; d.structureChanged(); toast = "Renamed to “${d.name}”" }
+
     fun setPaper(color: Int?, visible: Boolean) { val d = doc ?: return; if (color != null) d.paperColor = color; d.paperVisible = visible; d.structureChanged() }
 
     // ---------------- Animation ----------------
@@ -799,18 +843,28 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun togglePlay() {
         if (playing) { playJob?.cancel(); playing = false; playFrame = null; invalidateView(); return }
         val d = doc ?: return
-        val frames = renderFrames(d, 1280)
+        val cache = arrayOfNulls<Bitmap>(d.layers.size)
         playing = true
         playJob = viewModelScope.launch {
             var i = 0
             while (isActive) {
-                playFrame = frames[i]; invalidateView()
-                delay(1000L / d.animation.fps.coerceIn(1, 60))
+                val start = System.currentTimeMillis()
+                val f = cache.getOrNull(i) ?: renderFrame(d, i, 1280).also { if (i < cache.size) cache[i] = it }
+                playFrame = f; invalidateView()
+                delay((1000L / d.animation.fps.coerceIn(1, 60) - (System.currentTimeMillis() - start)).coerceAtLeast(1))
                 i++
-                if (i >= frames.size) { if (d.animation.loop) i = 0 else break }
+                if (i >= d.layers.size) { if (d.animation.loop) i = 0 else break }
             }
             playing = false; playFrame = null; invalidateView()
         }
+    }
+
+    private fun renderFrame(d: Document, i: Int, maxSide: Int): Bitmap {
+        val saved = d.animation; val cur = d.currentFrame
+        d.animation = saved.copy(enabled = true, onionSkins = 0); d.currentFrame = i; compositor.invalidateAll()
+        val b = compositor.renderPreview(maxSide)
+        d.animation = saved; d.currentFrame = cur; compositor.invalidateAll()
+        return b
     }
 
     private fun renderFrames(d: Document, maxSide: Int): List<Bitmap> {

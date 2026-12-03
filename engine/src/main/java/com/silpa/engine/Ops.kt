@@ -170,6 +170,50 @@ object Ops {
         return CompoundEdit("Merge down", listOf(te, se))
     }
 
+    // ---------- Canvas ----------
+
+    /**
+     * New document of [w]×[h] with every layer moved by ([dx], [dy]) (crop or extend).
+     * Layers get fresh ids so the project folder is rewritten cleanly.
+     */
+    fun resizeCanvas(doc: Document, w: Int, h: Int, dx: Int, dy: Int): Document {
+        val nd = Document(w, h)
+        nd.name = doc.name; nd.paperColor = doc.paperColor; nd.paperVisible = doc.paperVisible; nd.animation = doc.animation
+        for (l in doc.layers) {
+            val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(full)
+            for ((k, t) in l.tiles) c.drawBitmap(t, (keyX(k) * TILE + dx).toFloat(), (keyY(k) * TILE + dy).toFloat(), null)
+            val nl = nd.newLayer(l.name); nl.props = l.props
+            nl.tiles.putAll(splitIntoTiles(full, w, h)); full.recycle()
+            nd.layers += nl
+        }
+        nd.activeIndex = doc.activeIndex.coerceIn(0, nd.layers.lastIndex)
+        nd.currentFrame = doc.currentFrame
+        return nd
+    }
+
+    /** Mirrors a layer's pixels across the whole canvas (undoable). */
+    fun flipLayer(layer: Layer, doc: Document, horizontal: Boolean): TileEdit? {
+        if (layer.tiles.isEmpty()) return null
+        val src = layer.toBitmap()
+        val out = Bitmap.createBitmap(doc.width, doc.height, Bitmap.Config.ARGB_8888)
+        Canvas(out).apply {
+            if (horizontal) scale(-1f, 1f, doc.width / 2f, doc.height / 2f) else scale(1f, -1f, doc.width / 2f, doc.height / 2f)
+            drawBitmap(src, 0f, 0f, null)
+        }
+        src.recycle()
+        return replaceContent("Flip", layer, out, Selection(doc.width, doc.height), doc).also { out.recycle() }
+    }
+
+    /** Shallow, read-only copy (shares tile bitmaps) so heavy reads can run off the main thread. */
+    fun snapshot(doc: Document): Document {
+        val nd = Document(doc.width, doc.height)
+        nd.paperColor = doc.paperColor; nd.paperVisible = doc.paperVisible
+        for (l in doc.layers) { val c = Layer(l.id, l.name, doc.width, doc.height); c.props = l.props; c.tiles.putAll(l.tiles); nd.layers += c }
+        nd.activeIndex = doc.activeIndex
+        return nd
+    }
+
     // ---------- Transform ----------
 
     class Floating(val bitmap: Bitmap, val origin: RectF, val remainder: HashMap<Long, Bitmap>, val original: Map<Long, Bitmap>)

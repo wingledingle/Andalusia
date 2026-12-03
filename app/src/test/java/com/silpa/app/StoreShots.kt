@@ -14,7 +14,7 @@ private const val PHONE = "w360dp-h640dp-xxhdpi"
 private const val TABLET = "w1280dp-h800dp-hdpi"
 private const val DIR = "../fastlane/metadata/android/en-US/images"
 
-abstract class StoreShot : ScreenshotTest() {
+abstract class StoreShot : ShotBase() {
     fun studioShot(path: String, panel: Panel) {
         val id = sampleProject()
         lateinit var vm: StudioViewModel

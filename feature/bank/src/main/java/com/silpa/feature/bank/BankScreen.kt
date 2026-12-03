@@ -178,7 +178,7 @@ fun BankScreen(modifier: Modifier = Modifier, incoming: List<Uri> = emptyList(),
                         LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
                     }
                     Spacer(Modifier.height(Spacing.m))
-                    OutlinedTextField(query, { query = it; similarTo = null }, Modifier.fillMaxWidth(), placeholder = { Text("Search eyes, houses, blue, line art…") },
+                    OutlinedTextField(query, { query = it; similarTo = null }, Modifier.fillMaxWidth(), placeholder = { Text("Search eyes, houses, blue…", maxLines = 1) },
                         leadingIcon = { Icon(TablerIcons.Search, null) }, singleLine = true, shape = RoundedCornerShape(28.dp))
                     LazyRow(contentPadding = PaddingValues(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(colorDots) { (name, c) ->

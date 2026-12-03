@@ -85,6 +85,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
     }
 
     fun fit() {
+        userMoved = false
         val d = vm.doc ?: return
         if (width == 0 || height == 0) return
         val s = min(width / d.width.toFloat(), height / d.height.toFloat()) * 0.86f
@@ -95,7 +96,13 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
 
     fun flipView() { val c = PointF(width / 2f, height / 2f); viewM.postScale(-1f, 1f, c.x, c.y); invalidate() }
 
-    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { if (!fitted) fit() }
+    /** True once the user pans/zooms; until then the canvas keeps refitting (rotation, folding, split-screen). */
+    private var userMoved = false
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        if (!fitted || !userMoved) fit()
+        else viewM.postTranslate((w - ow) / 2f, (h - oh) / 2f)
+    }
 
     private fun scale(): Float { val v = FloatArray(9); viewM.getValues(v); return sqrt(v[0] * v[0] + v[3] * v[3]) }
 
@@ -123,12 +130,15 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         vm.playFrame?.let { f ->
             canvas.save(); canvas.concat(viewM)
             canvas.drawRect(docRect, shadowPaint)
+            canvas.clipRect(docRect)
             canvas.drawBitmap(f, null, docRect, tilePaint)
             canvas.restore(); return
         }
 
         canvas.save(); canvas.concat(viewM)
         canvas.drawRect(docRect, shadowPaint)
+        // Edge tiles extend past the canvas; never show (or let anyone paint in) the area beyond it.
+        canvas.clipRect(docRect)
         if (!d.paperVisible) canvas.drawRect(docRect, Paint().apply { shader = checker })
         viewM.invert(inv)
         val vis = RectF(0f, 0f, width.toFloat(), height.toFloat()); inv.mapRect(vis)
@@ -171,6 +181,20 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
             val pp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = vm.color; strokeWidth = max(1f, vm.brush.size * 0.6f * s); strokeCap = Paint.Cap.ROUND; alpha = 140 }
             canvas.drawLine(p[0], p[1], p[2], p[3], pp)
         } }
+        if (mode == Mode.Gesture) {
+            val txt = "${(s * 100).toInt()}%"
+            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 14 * density; textAlign = Paint.Align.CENTER; isFakeBoldText = true }
+            val bw = tp.measureText(txt) + 24 * density; val cy = 96 * density
+            canvas.drawRoundRect(width / 2f - bw / 2, cy - 18 * density, width / 2f + bw / 2, cy + 10 * density, 14 * density, 14 * density, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC121316.toInt() })
+            canvas.drawText(txt, width / 2f, cy, tp)
+        }
+        if (System.currentTimeMillis() < vm.sizePreviewUntil) {
+            val r = max(2f, vm.brush.size * s / 2)
+            val pp = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2 * density; color = Color.WHITE }
+            canvas.drawCircle(width / 2f, height / 2f, r, pp.apply { color = 0x99000000.toInt(); strokeWidth = 4 * density })
+            canvas.drawCircle(width / 2f, height / 2f, r, pp.apply { color = Color.WHITE; strokeWidth = 2 * density })
+            postInvalidateDelayed(120)
+        }
         hover?.let { h -> overlay.color = 0xCCFFFFFF.toInt(); canvas.drawCircle(h.x, h.y, max(3f, vm.brush.size * s / 2), overlay); overlay.color = 0x66000000; canvas.drawCircle(h.x, h.y, max(3f, vm.brush.size * s / 2) + 1.5f, overlay) }
         loupe?.let { l ->
             val r = 46 * density; val cy = l.y - 70 * density
@@ -362,7 +386,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
                     }
                     Mode.ShapeDraw -> { val d = toDoc(x, y); vm.shapeMove(d.x, d.y) }
                     Mode.Gesture -> gesture(e)
-                    Mode.Pan -> { viewM.postTranslate(x - lastX, y - lastY); invalidate() }
+                    Mode.Pan -> { userMoved = true; viewM.postTranslate(x - lastX, y - lastY); invalidate() }
                     Mode.Eyedrop -> sample(x, y)
                     Mode.Lasso -> { val d = toDoc(x, y); lassoPath.lineTo(d.x, d.y); invalidate() }
                     Mode.Shape, Mode.Gradient -> { dragEnd = toDoc(x, y); invalidate() }
@@ -436,6 +460,8 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
                 maxPointers == 2 -> { vm.undo(); performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) }
                 maxPointers == 3 -> { vm.redo(); performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) }
                 maxPointers >= 4 -> onToggleFullscreen()
+            } else if (!cancelled && maxPointers == 2 && e.eventTime - downTime < 400 && scale() < gestureStartScale * 0.75f) {
+                fit() // quick pinch-in snaps back to fit-to-screen
             }
             Mode.Eyedrop -> { vm.pickColor(vm.color); loupe = null; if (!cancelled) vm.finishPick() }
             Mode.Fill -> if (!cancelled) { val d = toDoc(ex, ey); vm.fill(d.x, d.y) }
@@ -456,7 +482,11 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         return Triple(x / max(1, n), y / max(1, n), n)
     }
 
+    private var gestureStartScale = 1f
+
     private fun beginGesture(e: MotionEvent, skip: Int = -1) {
+        if (skip < 0 && e.pointerCount == 2) gestureStartScale = scale()
+        userMoved = true
         val (cx, cy, n) = centroid(e, skip)
         gCx = cx; gCy = cy
         var span = 0f

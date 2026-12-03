@@ -91,6 +91,9 @@ import compose.icons.tablericons.VectorBeizer2
 import compose.icons.tablericons.Hexagon
 import compose.icons.tablericons.Square
 import compose.icons.tablericons.Circle
+import compose.icons.tablericons.Line
+import compose.icons.tablericons.X
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import compose.icons.tablericons.Photo
 import compose.icons.tablericons.Wand
@@ -173,6 +176,7 @@ fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = vi
                     SizeOpacity(vm, 104.dp, Modifier.align(sideAlign).padding(bottom = 96.dp))
                 }
 
+                @Suppress("UNUSED_VARIABLE") val rev = vm.revision // re-read document state (animation mode etc.) on every change
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
                     ContextBar(vm, compact = !wide)
                     if (doc.animation.enabled) Timeline(vm)
@@ -281,7 +285,7 @@ private fun SizeOpacity(vm: StudioViewModel, length: Dp, modifier: Modifier = Mo
         SkeuoToolKey(TablerIcons.ArrowBackUp, "Undo", false, vm::undo, enabled = vm.canUndo || vm.floating != null)
         SkeuoToolKey(TablerIcons.ArrowForwardUp, "Redo", false, vm::redo, enabled = vm.canRedo)
         Text("${b.size.roundToInt()}px", style = MaterialTheme.typography.labelSmall, color = Color(0xFFE8E9EE))
-        com.silpa.core.design.SilpaFader(sizeToSlider(b.size), { v -> vm.updateBrush { it.copy(size = sliderToSize(v)) } }, "Brush size", Modifier.height(length))
+        com.silpa.core.design.SilpaFader(sizeToSlider(b.size), { v -> vm.updateBrush { it.copy(size = sliderToSize(v)) }; vm.sizePreviewUntil = System.currentTimeMillis() + 700; vm.invalidateView() }, "Brush size", Modifier.height(length))
         com.silpa.core.design.SilpaFader(b.opacity, { v -> vm.updateBrush { it.copy(opacity = v.coerceIn(0.01f, 1f)) } }, "Brush opacity", Modifier.height(length * 0.8f), accent = Color(0xFFB8C4FF))
         Text("${(b.opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Color(0xFFE8E9EE))
     }
@@ -302,8 +306,11 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 when (vm.tool) {
-                    Tool.Brush, Tool.Eraser -> {
-                        DrawMode.entries.forEach { m ->
+                    Tool.Brush, Tool.Eraser -> if (!vm.shapesOpen && vm.drawMode == DrawMode.Freehand) {
+                        FilterChip(false, { vm.shapesOpen = true }, { Text("Lines & shapes") }, leadingIcon = { Icon(TablerIcons.Line, null, Modifier.size(16.dp)) })
+                    } else {
+                        IconButton({ vm.selectDrawMode(DrawMode.Freehand); vm.shapesOpen = false }, Modifier.size(40.dp)) { Icon(TablerIcons.X, "Close shapes", Modifier.size(18.dp)) }
+                        DrawMode.entries.filter { it != DrawMode.Freehand }.forEach { m ->
                             if (compact) FilterChip(vm.drawMode == m, { vm.selectDrawMode(m) }, { Icon(m.icon(), m.label, Modifier.size(20.dp)) })
                             else FilterChip(vm.drawMode == m, { vm.selectDrawMode(m) }, { Text(m.label) }, leadingIcon = { Icon(m.icon(), null, Modifier.size(16.dp)) })
                         }
@@ -343,6 +350,11 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
                     }
                     Tool.Fill -> {
                         FillMode.entries.forEach { m -> FilterChip(vm.fillMode == m, { vm.fillMode = m }, { Text(m.label) }) }
+                        if (vm.fillMode != FillMode.Flood) {
+                            Divider()
+                            FilterChip(vm.gradientToTransparent, { vm.gradientToTransparent = !vm.gradientToTransparent }, { Text(if (vm.gradientToTransparent) "Fade to transparent" else "To 2nd colour") },
+                                leadingIcon = { Box(Modifier.size(14.dp).clip(CircleShape).background(if (vm.gradientToTransparent) Color.Transparent else Color(vm.secondaryColor)).border(1.dp, Color(0x88FFFFFF), CircleShape)) })
+                        }
                         Divider()
                         Text("All layers", style = MaterialTheme.typography.labelLarge); Switch(vm.fillAllLayers, { vm.fillAllLayers = it })
                     }

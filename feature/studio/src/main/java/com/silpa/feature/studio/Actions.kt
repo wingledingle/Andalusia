@@ -100,7 +100,8 @@ private enum class ActionTab(val label: String) { Add("Add"), Adjust("Adjust"), 
 
 @Composable
 fun ActionsPanel(vm: StudioViewModel, canvasView: CanvasView?, share: (java.io.File, String) -> Unit, close: () -> Unit) {
-    var tab by remember { mutableStateOf(ActionTab.Add) }
+    var tab by remember { mutableStateOf(ActionTab.entries[vm.actionsTab.coerceIn(0, ActionTab.entries.lastIndex)]) }
+    LaunchedEffect(tab) { vm.actionsTab = tab.ordinal }
     PanelSurface("Actions", close) {
         Column(Modifier.fillMaxSize()) {
             PrimaryScrollableTabRow(selectedTabIndex = tab.ordinal, edgePadding = 8.dp, containerColor = Color.Transparent) {
@@ -293,7 +294,17 @@ private fun AnimateTab(vm: StudioViewModel, share: (java.io.File, String) -> Uni
 @Composable
 private fun CanvasTab(vm: StudioViewModel, canvasView: CanvasView?) {
     val d = vm.doc ?: return
+    var name by remember(d) { mutableStateOf(d.name) }
+    Header("Artwork")
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.weight(1f))
+        TextButton({ vm.renameArtwork(name) }, enabled = name.isNotBlank() && name != d.name) { Text("Rename") }
+    }
     Text("${d.width} × ${d.height} px · ${d.layers.size} layers", style = MaterialTheme.typography.bodyMedium)
+    Header("Canvas size")
+    CanvasSizeEditor(vm)
+    Header("Flip canvas")
+    Row { TextButton({ vm.flipCanvas(true) }) { Text("Flip horizontally") }; TextButton({ vm.flipCanvas(false) }) { Text("Flip vertically") } }
     Header("View")
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         TextButton({ canvasView?.fit() }) { Text("Fit to screen") }
@@ -308,6 +319,43 @@ private fun CanvasTab(vm: StudioViewModel, canvasView: CanvasView?) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf("Off", "Protanopia", "Deuteranopia", "Tritanopia", "Grayscale").forEachIndexed { i, n -> FilterChip(vm.colorBlind == i, { vm.colorBlind = i }, { Text(n) }) }
     }
+}
+
+@Composable
+private fun CanvasSizeEditor(vm: StudioViewModel) {
+    val d = vm.doc ?: return
+    var w by remember(d) { mutableStateOf(d.width.toString()) }
+    var h by remember(d) { mutableStateOf(d.height.toString()) }
+    var anchor by remember { mutableIntStateOf(4) }
+    var confirm by remember { mutableStateOf(false) }
+    val wi = w.toIntOrNull(); val hi = h.toIntOrNull()
+    val ok = wi != null && hi != null && wi in 16..16384 && hi in 16..16384 && (wi != d.width || hi != d.height)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(w, { w = it.filter(Char::isDigit).take(5) }, label = { Text("Width") }, singleLine = true, modifier = Modifier.weight(1f),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                OutlinedTextField(h, { h = it.filter(Char::isDigit).take(5) }, label = { Text("Height") }, singleLine = true, modifier = Modifier.weight(1f),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+            }
+            Text("Shrinking crops, growing adds empty space. Anchor sets which edge stays put.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            for (r in 0 until 3) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                for (c in 0 until 3) {
+                    val i = r * 3 + c
+                    Box(Modifier.size(22.dp).clip(RoundedCornerShape(5.dp)).background(if (anchor == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .clickable(onClickLabel = "Anchor ${listOf("top", "middle", "bottom")[r]} ${listOf("left", "centre", "right")[c]}") { anchor = i })
+                }
+            }
+        }
+    }
+    TextButton({ confirm = true }, enabled = ok) { Text("Apply canvas size") }
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Resize canvas?") },
+        text = { Text("Changing the canvas to $w × $h can't be undone, and clears the undo history.") },
+        confirmButton = { TextButton({ confirm = false; vm.resizeCanvas(wi!!, hi!!, (anchor % 3) / 2f, (anchor / 3) / 2f) }) { Text("Resize") } },
+        dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
 }
 
 @Composable

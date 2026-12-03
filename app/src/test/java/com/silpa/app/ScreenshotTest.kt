@@ -34,7 +34,8 @@ import kotlin.math.sin
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w411dp-h891dp-xxhdpi")
-open class ScreenshotTest {
+/** Shared setup for screenshot tests (no tests of its own, so subclasses don't re-run them). */
+abstract class ShotBase {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     val out = "build/screens"
 
@@ -53,6 +54,22 @@ open class ScreenshotTest {
         return store.saveNew(doc, comp.renderPreview(512))
     }
 
+
+    fun studio(name: String, panel: Panel) {
+        val id = sampleProject()
+        lateinit var vm: StudioViewModel
+        compose.setContent { SilpaTheme { vm = androidx.lifecycle.viewmodel.compose.viewModel(); StudioScreen(id, onBack = {}, vm = vm) } }
+        compose.waitUntil(20_000) { vm.doc != null }
+        compose.runOnIdle { vm.panel = panel }
+        compose.waitForIdle()
+        compose.onRoot().captureRoboImage("$out/$name.png")
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp-xxhdpi")
+class ScreenshotTest : ShotBase() {
     @Test fun home() {
         sampleProject()
         compose.setContent { SilpaTheme { HomeScreen(brandMark = R.drawable.silpa_mark, onOpenProject = {}) } }
@@ -76,22 +93,13 @@ open class ScreenshotTest {
         compose.onRoot().captureRoboImage("$out/bank_phone.png")
     }
 
-    fun studio(name: String, panel: Panel) {
-        val id = sampleProject()
-        lateinit var vm: StudioViewModel
-        compose.setContent { SilpaTheme { vm = androidx.lifecycle.viewmodel.compose.viewModel(); StudioScreen(id, onBack = {}, vm = vm) } }
-        compose.waitUntil(20_000) { vm.doc != null }
-        compose.runOnIdle { vm.panel = panel }
-        compose.waitForIdle()
-        compose.onRoot().captureRoboImage("$out/$name.png")
-    }
 
 }
 
-class StudioPhoneShot : ScreenshotTest() { @Test fun shot() = studio("studio_phone", Panel.None) }
-class StudioBrushesShot : ScreenshotTest() { @Test fun shot() = studio("studio_brushes", Panel.Brushes) }
-class StudioLayersShot : ScreenshotTest() { @Test fun shot() = studio("studio_layers", Panel.Layers) }
-class StudioColorShot : ScreenshotTest() { @Test fun shot() = studio("studio_color", Panel.Color) }
-class StudioActionsShot : ScreenshotTest() { @Test fun shot() = studio("studio_actions", Panel.Actions) }
+class StudioPhoneShot : ShotBase() { @Test fun shot() = studio("studio_phone", Panel.None) }
+class StudioBrushesShot : ShotBase() { @Test fun shot() = studio("studio_brushes", Panel.Brushes) }
+class StudioLayersShot : ShotBase() { @Test fun shot() = studio("studio_layers", Panel.Layers) }
+class StudioColorShot : ShotBase() { @Test fun shot() = studio("studio_color", Panel.Color) }
+class StudioActionsShot : ShotBase() { @Test fun shot() = studio("studio_actions", Panel.Actions) }
 @Config(qualifiers = "w1280dp-h800dp-mdpi")
-class StudioTabletShot : ScreenshotTest() { @Test fun shot() = studio("studio_tablet", Panel.Brushes) }
+class StudioTabletShot : ShotBase() { @Test fun shot() = studio("studio_tablet", Panel.Brushes) }

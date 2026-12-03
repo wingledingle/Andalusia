@@ -67,6 +67,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
+import compose.icons.tablericons.GripVertical
 import com.silpa.core.design.SilpaSkeuo
 import com.silpa.engine.BrushLibrary
 import com.silpa.engine.BrushMode
@@ -295,10 +302,17 @@ fun ColorPanel(vm: StudioViewModel, close: () -> Unit) {
     PanelSurface("Color", close) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).clip(CircleShape).background(Color(vm.color)).border(2.dp, Color.White, CircleShape))
-                Spacer(Modifier.width(12.dp))
+                // Main colour in front, second colour behind (like paper swatches); Swap trades them.
+                Box(Modifier.size(64.dp, 52.dp)) {
+                    Box(Modifier.align(Alignment.BottomEnd).size(32.dp).clip(CircleShape).background(Color(vm.secondaryColor)).border(2.dp, Color(0xFF8D9099), CircleShape)
+                        .semantics { contentDescription = "Second colour" })
+                    Box(Modifier.align(Alignment.TopStart).size(44.dp).clip(CircleShape).background(Color(vm.color)).border(2.dp, Color.White, CircleShape)
+                        .semantics { contentDescription = "Main colour" })
+                }
+                TextButton(vm::swapColors) { Text("Swap") }
+                Spacer(Modifier.width(4.dp))
                 OutlinedTextField(hex, { t -> hex = t.uppercase().filter { it in "0123456789ABCDEF" }.take(6); if (hex.length == 6) vm.pickColor(0xFF000000.toInt() or hex.toInt(16)) },
-                    label = { Text("Hex") }, singleLine = true, modifier = Modifier.width(140.dp))
+                    label = { Text("Hex") }, singleLine = true, modifier = Modifier.width(120.dp))
                 Spacer(Modifier.weight(1f))
             }
             Spacer(Modifier.height(10.dp))
@@ -324,7 +338,7 @@ fun ColorPanel(vm: StudioViewModel, close: () -> Unit) {
                 drawCircle(Color.White, 12.dp.toPx(), Offset(hue / 360f * size.width, size.height / 2), style = Stroke(3.dp.toPx()))
             }
             Section("Harmony")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 listOf(180f, 30f, -30f, 120f, 240f, 150f, 210f).forEach { d ->
                     val c = android.graphics.Color.HSVToColor(floatArrayOf((hue + d + 360f) % 360f, sat, value))
                     Swatch(c) { vm.pickColor(c) }
@@ -332,11 +346,11 @@ fun ColorPanel(vm: StudioViewModel, close: () -> Unit) {
             }
             if (vm.recentColors.isNotEmpty()) {
                 Section("Recent")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { vm.recentColors.forEach { c -> Swatch(c) { vm.pickColor(c) } } }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) { vm.recentColors.forEach { c -> Swatch(c) { vm.pickColor(c) } } }
             }
             palettes.forEach { (name, cols) ->
                 Section(name)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { cols.forEach { c -> Swatch(c) { vm.pickColor(c) } } }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) { cols.forEach { c -> Swatch(c) { vm.pickColor(c) } } }
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -344,8 +358,11 @@ fun ColorPanel(vm: StudioViewModel, close: () -> Unit) {
 }
 
 @Composable
-fun Swatch(c: Int, size: androidx.compose.ui.unit.Dp = 36.dp, onClick: () -> Unit) {
-    Box(Modifier.size(size).clip(CircleShape).background(Color(c)).border(1.dp, Color(0x55FFFFFF), CircleShape).clickable(onClick = onClick))
+fun Swatch(c: Int, size: androidx.compose.ui.unit.Dp = 38.dp, onClick: () -> Unit) {
+    // 48dp touch target around a smaller visible dot (Android accessibility minimum).
+    Box(Modifier.size(maxOf(size, 46.dp)).clip(CircleShape).clickable(onClickLabel = "Use colour #%06X".format(c and 0xFFFFFF), onClick = onClick), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(size).clip(CircleShape).background(Color(c)).border(1.dp, Color(0x55FFFFFF), CircleShape))
+    }
 }
 
 // ---------------- Layers ----------------
@@ -356,6 +373,10 @@ fun LayersPanel(vm: StudioViewModel, close: () -> Unit) {
     val doc = vm.doc ?: return
     val anim = doc.animation.enabled
     var expanded by remember { mutableStateOf<String?>(null) }
+    var dragId by remember { mutableStateOf<String?>(null) }
+    var dragY by remember { mutableStateOf(0f) }
+    var rowH by remember { mutableStateOf(1f) }
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
     var renaming by remember { mutableStateOf<Int?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(vm::importImageLayer) }
     val rev = vm.revision
@@ -369,12 +390,30 @@ fun LayersPanel(vm: StudioViewModel, close: () -> Unit) {
                 val l = doc.layers[i]
                 val active = i == doc.activeIndex
                 val thumb = remember(l.id, vm.layerVersions[l.id], doc.width) { vm.layerThumb(l, 120).asImageBitmap() }
+                val dragging = dragId == l.id
                 Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    Modifier.fillMaxWidth()
+                        .zIndex(if (dragging) 1f else 0f)
+                        .graphicsLayer { translationY = if (dragging) dragY else 0f; shadowElevation = if (dragging) 16f else 0f; scaleX = if (dragging) 1.02f else 1f; scaleY = scaleX }
+                        .onSizeChanged { if (!dragging) rowH = it.height.toFloat() + 6.dp.value * density }
+                        .clip(RoundedCornerShape(16.dp))
                         .background(if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surfaceContainerHigh)
                         .clickable { if (active) expanded = if (expanded == l.id) null else l.id else vm.selectLayer(i) },
                 ) {
                     Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(TablerIcons.GripVertical, "Drag to reorder ${l.name}", Modifier.size(28.dp).pointerInput(l.id) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { dragId = l.id; dragY = 0f; expanded = null },
+                                onDragEnd = {
+                                    // The list shows the top layer first, so dragging down moves a layer lower in the stack.
+                                    val steps = kotlin.math.round(dragY / rowH).toInt()
+                                    val to = (i - steps).coerceIn(0, doc.layers.lastIndex)
+                                    dragId = null; dragY = 0f
+                                    if (to != i) vm.moveLayer(i, to)
+                                },
+                                onDragCancel = { dragId = null; dragY = 0f },
+                            ) { c, d -> c.consume(); dragY += d.y }
+                        }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Box(Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(Color.White)) {
                             Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                         }
