@@ -20,6 +20,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -69,6 +70,9 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
     private var residual = 0f
     private var started = false
     private var smoothing = 0.25f
+    /** Lazy-brush radius in doc pixels: the brush only follows once the pen is farther than this from it. 0 = off. */
+    private var lazyRadius = 0f
+    private var lx = 0f; private var ly = 0f
     private val rnd = Random(System.nanoTime())
 
 
@@ -102,13 +106,13 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         val pts = ArrayList(recorded)
         // end() finishes the line at the last raw pen point; include that segment.
         val lr = lastRaw
-        if (lr != null && shape == null && started) { pts.add(lr.x); pts.add(lr.y); pts.add(lr.pressure); pts.add(lr.tilt); pts.add(velocity) }
+        if (lr != null && shape == null && started && lazyRadius == 0f) { pts.add(lr.x); pts.add(lr.y); pts.add(lr.pressure); pts.add(lr.tilt); pts.add(velocity) }
         return VStroke(pts.toFloatArray(), brush, color, transforms.map { m -> FloatArray(9).also(m::getValues) }, recordedFill)
     }
 
     /** Re-draw a stored vector stroke onto [target] exactly as it was first drawn. */
     fun replay(target: Layer, v: VStroke): Edit? {
-        brush = v.brush; color = v.color; layer = target; smoothing = 0f
+        brush = v.brush; color = v.color; layer = target; smoothing = 0f; lazyRadius = 0f
         transforms = v.transforms.map { Matrix().apply { setValues(it) } }.ifEmpty { listOf(Matrix()) }
         mirror = transforms.map { val q = FloatArray(9); it.getValues(q); q[0] * q[4] - q[1] * q[3] < 0 }
         symmetryOn = transforms.size > 1
@@ -145,9 +149,9 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
     fun inkHead(): FloatArray = floatArrayOf(fx, fy, diameter(lastP, lastTilt))
     val inkColor get() = color
 
-    fun begin(target: Layer, settings: BrushSettings, argb: Int, symmetry: Symmetry, streamline: Float, p: StrokePoint) {
+    fun begin(target: Layer, settings: BrushSettings, argb: Int, symmetry: Symmetry, streamline: Float, p: StrokePoint, lazy: Float = 0f) {
         brush = settings; color = argb; layer = target
-        smoothing = streamline
+        smoothing = streamline; lazyRadius = max(0f, lazy); lx = p.x; ly = p.y
         transforms = symmetry.transforms()
         symmetryOn = transforms.size > 1
         mirror = transforms.map { val v = FloatArray(9); it.getValues(v); v[0] * v[4] - v[1] * v[3] < 0 }
@@ -171,9 +175,18 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
             velocity = velocity * 0.7f + v * 0.3f
         }
         lastRaw = p
+        var tx = p.x; var ty = p.y
+        if (lazyRadius > 0f) {
+            // Lazy brush: the pen drags the brush on a string of length R; inside that circle nothing moves.
+            val dx = p.x - lx; val dy = p.y - ly; val d = hypot(dx, dy)
+            if (d > lazyRadius) { val m = (d - lazyRadius) / d; lx += dx * m; ly += dy * m }
+            tx = lx; ty = ly
+        }
         val k = 1f - smoothing.coerceIn(0f, 0.95f) * 0.9f
-        fx += (p.x - fx) * k; fy += (p.y - fy) * k
+        val nx = fx + (tx - fx) * k; val ny = fy + (ty - fy) * k
         lastTilt = p.tilt
+        if (lazyRadius > 0f && started && hypot(nx - fx, ny - fy) < 0.05f) return
+        fx = nx; fy = ny
         points += StrokePoint(fx, fy, p.pressure, p.tilt, p.time)
         emitTo(fx, fy, p.pressure, p.tilt)
     }
@@ -561,7 +574,7 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
     fun end(): Edit? {
         val l = layer ?: return null
         val lr = lastRaw
-        if (lr != null && shape == null && started) emitTo(lr.x, lr.y, lr.pressure, lr.tilt)
+        if (lr != null && shape == null && started && lazyRadius == 0f) emitTo(lr.x, lr.y, lr.pressure, lr.tilt)
         layer = null
         if (brush.mode == BrushMode.Smudge || brush.mode == BrushMode.Clone) {
             carries.clear(); carryD = 0; cloneSource = emptyMap()
@@ -608,9 +621,17 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
 
     // ---- QuickShape: hold at the end of a stroke to snap it to a clean shape ----
 
-    fun snapToShape(): Boolean {
+    /** Lazy-brush anchor (where the brush is being pulled to), in doc pixels, or null when lazy brush is off. */
+    fun lazyAnchor(): FloatArray? = if (lazyRadius > 0f && layer != null) floatArrayOf(lx, ly, lazyRadius) else null
+
+    fun snapToShape(mode: SnapMode = SnapMode.Shapes): Boolean {
         if (buffer == null || points.size < 4) return false
-        val s = QuickShape.detect(points) ?: return false
+        val s = when (mode) {
+            SnapMode.Shapes -> QuickShape.detect(points)
+            SnapMode.Arc -> QuickShape.fitArc(points)
+            SnapMode.Curve -> QuickShape.fitCurve(points)
+            SnapMode.Smart -> QuickShape.smart(points)
+        } ?: return false
         shape = s; renderShape(); return true
     }
 
@@ -626,6 +647,9 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         for (pt in pts) emitTo(pt[0], pt[1], pr, 0f)
     }
 }
+
+/** Which clean-up a hold at the end of a stroke performs. */
+enum class SnapMode { Shapes, Curve, Arc, Smart }
 
 /** Recognized shapes for QuickShape. */
 sealed class QuickShape {
@@ -650,7 +674,109 @@ sealed class QuickShape {
         override fun adjust(x: Float, y: Float) = copy(r = x, b = y)
     }
 
+    /** Circular arc: centre, radius, start angle and signed sweep (radians). */
+    data class Arc(val cx: Float, val cy: Float, val r: Float, val start: Float, val sweep: Float) : QuickShape() {
+        override fun outline(): List<FloatArray> {
+            val n = (abs(sweep) * r / 3f).toInt().coerceIn(8, 360)
+            return (0..n).map { i -> val a = start + sweep * i / n; floatArrayOf(cx + r * cos(a), cy + r * sin(a)) }
+        }
+        override fun adjust(x: Float, y: Float): QuickShape {
+            // Swing the end around the circle toward the pen, continuing in the same direction.
+            var d = atan2(y - cy, x - cx) - (start + sweep)
+            while (d > PI) d -= (2 * PI).toFloat()
+            while (d < -PI) d += (2 * PI).toFloat()
+            val s = (sweep + d).coerceIn((-2 * PI).toFloat(), (2 * PI).toFloat())
+            return copy(sweep = if (abs(s) < 0.02f) 0.02f * sign(sweep) else s)
+        }
+    }
+
+    /** Smooth curve made of cubic Béziers: [x0, y0, then c1x, c1y, c2x, c2y, x, y per segment]. */
+    class Curve(val c: FloatArray) : QuickShape() {
+        val segments get() = (c.size - 2) / 6
+        override fun outline(): List<FloatArray> {
+            val out = ArrayList<FloatArray>(); out += floatArrayOf(c[0], c[1])
+            for (s in 0 until segments) {
+                val o = s * 6
+                val x0 = c[o]; val y0 = c[o + 1]; val x1 = c[o + 2]; val y1 = c[o + 3]
+                val x2 = c[o + 4]; val y2 = c[o + 5]; val x3 = c[o + 6]; val y3 = c[o + 7]
+                val len = hypot(x1 - x0, y1 - y0) + hypot(x2 - x1, y2 - y1) + hypot(x3 - x2, y3 - y2)
+                val n = (len / 3f).toInt().coerceIn(4, 120)
+                for (i in 1..n) {
+                    val t = i / n.toFloat(); val u = 1 - t
+                    val a = u * u * u; val b = 3 * u * u * t; val cc = 3 * u * t * t; val d = t * t * t
+                    out += floatArrayOf(a * x0 + b * x1 + cc * x2 + d * x3, a * y0 + b * y1 + cc * y2 + d * y3)
+                }
+            }
+            return out
+        }
+        override fun adjust(x: Float, y: Float): QuickShape {
+            val n = c.copyOf(); val e = n.size - 2
+            val dx = x - n[e]; val dy = y - n[e + 1]
+            n[e] = x; n[e + 1] = y; n[e - 2] += dx; n[e - 1] += dy
+            return Curve(n)
+        }
+    }
+
     companion object {
+        private fun length(pts: List<StrokePoint>): Float {
+            var len = 0f
+            for (i in 1 until pts.size) len += hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
+            return len
+        }
+
+        /**
+         * Circle through the start, the middle (by length) and the end of the stroke. Returns an arc when
+         * every point lies close to that circle, or null when the stroke isn't arc-like.
+         */
+        fun fitArc(pts: List<StrokePoint>): Arc? {
+            if (pts.size < 3) return null
+            val len = length(pts); if (len < 12f) return null
+            var acc = 0f; var mid = pts[pts.size / 2]
+            for (i in 1 until pts.size) { acc += hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y); if (acc >= len / 2) { mid = pts[i]; break } }
+            val a = pts.first(); val b = mid; val c = pts.last()
+            val d = 2 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y))
+            if (abs(d) < 1e-3f) return null
+            val a2 = a.x * a.x + a.y * a.y; val b2 = b.x * b.x + b.y * b.y; val c2 = c.x * c.x + c.y * c.y
+            val cx = (a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d
+            val cy = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d
+            val r = hypot(a.x - cx, a.y - cy)
+            if (r < 4f || r > len * 8f) return null   // nearly straight: leave it to line / curve
+            val tol = max(3f, min(r, len) * 0.08f)
+            var sum = 0f
+            for (p in pts) { val e = abs(hypot(p.x - cx, p.y - cy) - r); if (e > tol * 1.8f) return null; sum += e }
+            if (sum / pts.size > tol * 0.6f) return null
+            // Signed sweep: follow the stroke's actual turning direction.
+            var sweep = 0f; var prev = atan2(a.y - cy, a.x - cx)
+            for (p in pts) {
+                val ang = atan2(p.y - cy, p.x - cx); var dd = ang - prev
+                while (dd > PI) dd -= (2 * PI).toFloat(); while (dd < -PI) dd += (2 * PI).toFloat()
+                sweep += dd; prev = ang
+            }
+            if (abs(sweep) < 0.2f || abs(sweep) > 2 * PI * 1.02) return null
+            return Arc(cx, cy, r, atan2(a.y - cy, a.x - cx), sweep.coerceIn((-2 * PI).toFloat(), (2 * PI).toFloat()))
+        }
+
+        /** Smooth Bézier curve that follows the stroke: Ramer–Douglas–Peucker, then Schneider's fit. */
+        fun fitCurve(pts: List<StrokePoint>): Curve? {
+            if (pts.size < 2 || length(pts) < 12f) return null
+            val raw = pts.map { floatArrayOf(it.x, it.y) }
+            val w = pts.maxOf { it.x } - pts.minOf { it.x }; val h = pts.maxOf { it.y } - pts.minOf { it.y }
+            val diag = hypot(w, h)
+            val simple = CurveFit.rdp(raw, (diag * 0.006f).coerceIn(0.75f, 4f))
+            if (simple.size < 2) return null
+            return Curve(CurveFit.fit(simple, max(2.5f, diag * 0.02f)))
+        }
+
+        /** Smart snap: closed strokes become rectangles / ellipses; open ones a line, an arc, or a smooth curve. */
+        fun smart(pts: List<StrokePoint>): QuickShape? {
+            val len = length(pts); if (len < 12f) return null
+            val s = detect(pts)
+            if (s is Rect || s is Ellipse) return s
+            val chord = hypot(pts.last().x - pts.first().x, pts.last().y - pts.first().y)
+            if (chord / len > 0.975f) return Line(pts.first().x, pts.first().y, pts.last().x, pts.last().y)
+            return fitArc(pts) ?: fitCurve(pts)
+        }
+
         fun detect(pts: List<StrokePoint>): QuickShape? {
             val s = pts.first(); val e = pts.last()
             var len = 0f
@@ -666,8 +792,141 @@ sealed class QuickShape {
             val nearEdge = pts.count { p ->
                 min(min(abs(p.x - minX), abs(p.x - maxX)), min(abs(p.y - minY), abs(p.y - maxY))) < tol
             }
-            return if (nearEdge > pts.size * 0.85f) Rect(minX, minY, maxX, maxY)
+            // A rectangle also reaches into all four corners; a circle stays ~0.21 × size away from them.
+            val corners = listOf(minX to minY, maxX to minY, maxX to maxY, minX to maxY).all { (cx, cy) ->
+                pts.any { p -> hypot(p.x - cx, p.y - cy) < tol }
+            }
+            return if (nearEdge > pts.size * 0.85f && corners) Rect(minX, minY, maxX, maxY)
             else Ellipse((minX + maxX) / 2, (minY + maxY) / 2, w / 2, h / 2)
+        }
+    }
+}
+
+/** Ramer–Douglas–Peucker simplification and Philip Schneider's cubic Bézier fitting (Graphics Gems, 1990). */
+object CurveFit {
+    fun rdp(p: List<FloatArray>, eps: Float): List<FloatArray> {
+        // Drop exact repeats first.
+        val pts = ArrayList<FloatArray>()
+        for (q in p) if (pts.isEmpty() || hypot(q[0] - pts.last()[0], q[1] - pts.last()[1]) > 1e-3f) pts += q
+        if (pts.size < 3) return pts
+        val keep = BooleanArray(pts.size); keep[0] = true; keep[pts.size - 1] = true
+        val stack = ArrayDeque<IntArray>(); stack.addLast(intArrayOf(0, pts.size - 1))
+        while (stack.isNotEmpty()) {
+            val (a, b) = stack.removeLast().let { it[0] to it[1] }
+            var best = -1; var bd = eps
+            val ax = pts[a][0]; val ay = pts[a][1]; val dx = pts[b][0] - ax; val dy = pts[b][1] - ay
+            val l = hypot(dx, dy)
+            for (i in a + 1 until b) {
+                val d = if (l < 1e-6f) hypot(pts[i][0] - ax, pts[i][1] - ay) else abs((pts[i][0] - ax) * dy - (pts[i][1] - ay) * dx) / l
+                if (d > bd) { bd = d; best = i }
+            }
+            if (best >= 0) { keep[best] = true; stack.addLast(intArrayOf(a, best)); stack.addLast(intArrayOf(best, b)) }
+        }
+        return pts.filterIndexed { i, _ -> keep[i] }
+    }
+
+    /** Fits cubic Béziers to [p] within [error] pixels. Returns [x0, y0, (c1x, c1y, c2x, c2y, x, y) per segment]. */
+    fun fit(p: List<FloatArray>, error: Float): FloatArray {
+        val out = ArrayList<Float>(); out += p[0][0]; out += p[0][1]
+        if (p.size == 2) { line(p[0], p[1], out); return out.toFloatArray() }
+        val t1 = norm(p[1][0] - p[0][0], p[1][1] - p[0][1])
+        val n = p.size - 1
+        val t2 = norm(p[n - 1][0] - p[n][0], p[n - 1][1] - p[n][1])
+        fitCubic(p, 0, n, t1, t2, error * error, out, 0)
+        return out.toFloatArray()
+    }
+
+    private fun line(a: FloatArray, b: FloatArray, out: ArrayList<Float>) {
+        out += a[0] + (b[0] - a[0]) / 3; out += a[1] + (b[1] - a[1]) / 3
+        out += a[0] + (b[0] - a[0]) * 2 / 3; out += a[1] + (b[1] - a[1]) * 2 / 3
+        out += b[0]; out += b[1]
+    }
+
+    private fun norm(x: Float, y: Float): FloatArray { val l = hypot(x, y); return if (l < 1e-6f) floatArrayOf(0f, 0f) else floatArrayOf(x / l, y / l) }
+
+    private fun fitCubic(p: List<FloatArray>, first: Int, last: Int, t1: FloatArray, t2: FloatArray, errSq: Float, out: ArrayList<Float>, depth: Int) {
+        val nPts = last - first + 1
+        if (nPts == 2) {
+            val d = hypot(p[last][0] - p[first][0], p[last][1] - p[first][1]) / 3
+            emit(floatArrayOf(p[first][0], p[first][1], p[first][0] + t1[0] * d, p[first][1] + t1[1] * d,
+                p[last][0] + t2[0] * d, p[last][1] + t2[1] * d, p[last][0], p[last][1]), out); return
+        }
+        var u = chordParams(p, first, last)
+        var bez = generate(p, first, last, u, t1, t2)
+        var (maxErr, split) = maxError(p, first, last, bez, u)
+        if (maxErr < errSq || depth > 24) { emit(bez, out); return }
+        if (maxErr < errSq * 4) {
+            repeat(4) {
+                u = reparameterize(p, first, last, u, bez)
+                bez = generate(p, first, last, u, t1, t2)
+                val r = maxError(p, first, last, bez, u); maxErr = r.first; split = r.second
+                if (maxErr < errSq) { emit(bez, out); return }
+            }
+        }
+        val tc = norm(p[split - 1][0] - p[split + 1][0], p[split - 1][1] - p[split + 1][1])
+        fitCubic(p, first, split, t1, tc, errSq, out, depth + 1)
+        fitCubic(p, split, last, floatArrayOf(-tc[0], -tc[1]), t2, errSq, out, depth + 1)
+    }
+
+    private fun emit(b: FloatArray, out: ArrayList<Float>) { for (i in 2 until 8) out += b[i] }
+
+    private fun chordParams(p: List<FloatArray>, first: Int, last: Int): FloatArray {
+        val u = FloatArray(last - first + 1)
+        for (i in first + 1..last) u[i - first] = u[i - first - 1] + hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1])
+        val tot = u.last(); if (tot > 0) for (i in u.indices) u[i] /= tot
+        return u
+    }
+
+    private fun generate(p: List<FloatArray>, first: Int, last: Int, u: FloatArray, t1: FloatArray, t2: FloatArray): FloatArray {
+        val p0 = p[first]; val p3 = p[last]
+        var c00 = 0f; var c01 = 0f; var c11 = 0f; var x0 = 0f; var x1 = 0f
+        for (i in u.indices) {
+            val t = u[i]; val m = 1 - t
+            val b0 = m * m * m; val b1 = 3 * m * m * t; val b2 = 3 * m * t * t; val b3 = t * t * t
+            val a0x = t1[0] * b1; val a0y = t1[1] * b1; val a1x = t2[0] * b2; val a1y = t2[1] * b2
+            c00 += a0x * a0x + a0y * a0y; c01 += a0x * a1x + a0y * a1y; c11 += a1x * a1x + a1y * a1y
+            val q = p[first + i]
+            val tx = q[0] - (p0[0] * (b0 + b1) + p3[0] * (b2 + b3)); val ty = q[1] - (p0[1] * (b0 + b1) + p3[1] * (b2 + b3))
+            x0 += a0x * tx + a0y * ty; x1 += a1x * tx + a1y * ty
+        }
+        val det = c00 * c11 - c01 * c01
+        val segLen = hypot(p3[0] - p0[0], p3[1] - p0[1])
+        var al = if (abs(det) < 1e-9f) 0f else (x0 * c11 - x1 * c01) / det
+        var ar = if (abs(det) < 1e-9f) 0f else (c00 * x1 - c01 * x0) / det
+        val eps = 1e-6f * segLen
+        if (al < eps || ar < eps || al > segLen * 3 || ar > segLen * 3) { al = segLen / 3; ar = segLen / 3 }
+        return floatArrayOf(p0[0], p0[1], p0[0] + t1[0] * al, p0[1] + t1[1] * al, p3[0] + t2[0] * ar, p3[1] + t2[1] * ar, p3[0], p3[1])
+    }
+
+    private fun bez(b: FloatArray, t: Float, out: FloatArray) {
+        val m = 1 - t; val a = m * m * m; val c1 = 3 * m * m * t; val c2 = 3 * m * t * t; val d = t * t * t
+        out[0] = a * b[0] + c1 * b[2] + c2 * b[4] + d * b[6]; out[1] = a * b[1] + c1 * b[3] + c2 * b[5] + d * b[7]
+    }
+
+    private fun maxError(p: List<FloatArray>, first: Int, last: Int, b: FloatArray, u: FloatArray): Pair<Float, Int> {
+        var mx = 0f; var split = (last - first + 1) / 2 + first; val q = FloatArray(2)
+        for (i in first + 1 until last) {
+            bez(b, u[i - first], q)
+            val dx = q[0] - p[i][0]; val dy = q[1] - p[i][1]; val d = dx * dx + dy * dy
+            if (d >= mx) { mx = d; split = i }
+        }
+        return mx to split.coerceIn(first + 1, last - 1)
+    }
+
+    private fun reparameterize(p: List<FloatArray>, first: Int, last: Int, u: FloatArray, b: FloatArray): FloatArray {
+        val q = FloatArray(2)
+        return FloatArray(u.size) { i ->
+            val t = u[i]; val pt = p[first + i]
+            bez(b, t, q)
+            val m = 1 - t
+            // First and second derivatives.
+            val d1x = 3 * (m * m * (b[2] - b[0]) + 2 * m * t * (b[4] - b[2]) + t * t * (b[6] - b[4]))
+            val d1y = 3 * (m * m * (b[3] - b[1]) + 2 * m * t * (b[5] - b[3]) + t * t * (b[7] - b[5]))
+            val d2x = 6 * (m * (b[4] - 2 * b[2] + b[0]) + t * (b[6] - 2 * b[4] + b[2]))
+            val d2y = 6 * (m * (b[5] - 2 * b[3] + b[1]) + t * (b[7] - 2 * b[5] + b[3]))
+            val ex = q[0] - pt[0]; val ey = q[1] - pt[1]
+            val num = ex * d1x + ey * d1y; val den = d1x * d1x + d1y * d1y + ex * d2x + ey * d2y
+            if (abs(den) < 1e-9f) t else (t - num / den).coerceIn(0f, 1f)
         }
     }
 }

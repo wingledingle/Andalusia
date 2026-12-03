@@ -231,6 +231,17 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
                 canvas.drawPath(path, hp)
             }
         }
+        if (mode == Mode.Draw) vm.lazyGuide()?.let { g ->
+            // Lazy brush: a circle around the pen and the string that pulls the brush.
+            val a = toView(g[0], g[1]); val h = toView(g[3], g[4]); val r = g[2] * scale()
+            val lp = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+            val pen = PointF(lastX, lastY)
+            for ((col, w) in listOf(0x66000000 to 3f, 0xCCFFFFFF.toInt() to 1.2f)) {
+                lp.color = col; lp.strokeWidth = w * density
+                canvas.drawCircle(pen.x, pen.y, r, lp); canvas.drawLine(pen.x, pen.y, h.x, h.y, lp)
+            }
+            lp.style = Paint.Style.FILL; lp.color = 0xFF4CB4E6.toInt(); canvas.drawCircle(a.x, a.y, 2.5f * density, lp)
+        }
         if (vm.floating != null) when (vm.transformMode) {
             TransformMode.Warp -> drawWarpGrid(canvas)
             TransformMode.Liquify -> liquifyAt?.let { p -> val v = toView(p.x, p.y); val r = vm.liquifySize * scale()
@@ -531,7 +542,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         }
         when (vm.tool) {
             Tool.Brush, Tool.Eraser -> if (vm.drawMode != DrawMode.Freehand) { mode = Mode.ShapeDraw; vm.shapeDown(d.x, d.y) } else {
-                if (vm.strokeBegin(point(e, i), eraserTip)) {
+                if (vm.strokeBegin(point(e, i), eraserTip, density / scale())) {
                     mode = Mode.Draw
                     endInk(true); pushInk(e.eventTime)
                     if (finger) handler.postDelayed(longPress, 450)
@@ -543,7 +554,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
             }
             Tool.Clone -> {
                 mode = if (vm.pickingCloneSource || vm.cloneSource == null) Mode.CloneSource
-                else if (vm.strokeBegin(point(e, i), eraserTip)) Mode.Draw else Mode.None
+                else if (vm.strokeBegin(point(e, i), eraserTip, density / scale())) Mode.Draw else Mode.None
             }
             Tool.Eyedropper -> { mode = Mode.Eyedrop; loupePrev = vm.color; sample(ex, ey) }
             Tool.Fill -> { if (vm.fillMode == FillMode.Flood) mode = Mode.Fill else { mode = Mode.Gradient; dragStart = d; dragEnd = d } }

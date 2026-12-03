@@ -79,6 +79,20 @@ object StudioClipboard {
 enum class SelectShape(val label: String) { Lasso("Lasso"), Rect("Rectangle"), Ellipse("Ellipse"), Wand("Magic wand"), Pen("Paint") }
 enum class FillMode(val label: String) { Flood("Bucket"), Linear("Linear gradient"), Radial("Radial gradient") }
 enum class TransformMode(val label: String) { Uniform("Uniform"), Free("Free"), Distort("Distort"), Warp("Warp"), Liquify("Liquify") }
+/** What helps a freehand stroke: each one alone, or Smart, which combines them all. */
+enum class StrokeAssist(val label: String, val hint: String) {
+    Shape("Shape snap", "Hold at the end of a stroke to snap it to a line, rectangle or ellipse"),
+    Curve("Curve snap", "Hold at the end of a stroke to turn it into a smooth curve that follows your path"),
+    Arc("Arc snap", "Hold at the end of a stroke to snap it to a clean circular arc"),
+    Lazy("Lazy brush", "The brush trails your finger on a string and only moves once you pull past the circle"),
+    Smart("Smart", "Lazy brush while drawing; hold to snap to a shape, an arc or a smooth curve");
+    val snap get() = when (this) {
+        Shape -> com.silpa.engine.SnapMode.Shapes; Curve -> com.silpa.engine.SnapMode.Curve
+        Arc -> com.silpa.engine.SnapMode.Arc; Smart -> com.silpa.engine.SnapMode.Smart; Lazy -> null
+    }
+    val lazy get() = this == Lazy || this == Smart
+}
+
 enum class DrawMode(val label: String) { Freehand("Freehand"), Line("Line"), Curve("Curve"), Polygon("Polygon"), Rect("Rectangle"), Ellipse("Ellipse") }
 
 enum class Panel { None, Brushes, BrushStudio, Color, Layers, Actions, Bank, Pages }
@@ -239,6 +253,14 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun saveLiquifyPrefs() { prefs.edit().putFloat("liquifySize", liquifySize).putFloat("liquifyStrength", liquifyStrength).apply() }
     var floating: Ops.Floating? by mutableStateOf(null); private set
     var corners by mutableStateOf(FloatArray(8)); private set
+    var strokeAssist by mutableStateOf(runCatching { StrokeAssist.valueOf(prefs.getString("assist", "Shape")!!) }.getOrDefault(StrokeAssist.Shape)); private set
+    /** Lazy-brush string length, in screen dp (so it feels the same at any zoom). */
+    var lazyRadiusDp by mutableFloatStateOf(prefs.getFloat("lazyRadius", 24f)); private set
+    fun selectStrokeAssist(a: StrokeAssist) { strokeAssist = a; prefs.edit().putString("assist", a.name).apply(); toast = a.hint }
+    fun setLazyRadius(v: Float) { lazyRadiusDp = v; prefs.edit().putFloat("lazyRadius", v).apply() }
+    /** Lazy-brush anchor and radius in doc pixels while a lazy stroke is in progress (for the on-canvas string). */
+    fun lazyGuide(): FloatArray? = strokes.lazyAnchor()?.let { a -> floatArrayOf(a[0], a[1], a[2]) + strokes.inkHead().let { floatArrayOf(it[0], it[1]) } }
+
     var stylusOnly by mutableStateOf(prefs.getBoolean("stylusOnly", false))
     var stylusSeen = false
     var colorBlind by mutableIntStateOf(0)
@@ -746,7 +768,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setCloneSource(x: Float, y: Float) { cloneSource = PointF(x, y); cloneOffset = null; pickingCloneSource = false; toast = "Clone source set. Paint to copy from it." }
 
-    fun strokeBegin(p: StrokePoint, eraserTip: Boolean): Boolean {
+    fun strokeBegin(p: StrokePoint, eraserTip: Boolean, docPerDp: Float = 1f): Boolean {
         val d = doc ?: return false
         val l = paintTarget() ?: return false
         if (tool == Tool.Clone && !eraserTip) {
@@ -761,7 +783,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             vectorErasing = true; vectorBegin(l); vectorEraseAt(p.x, p.y); selectedStroke = null; return true
         }
         vectorTarget = if (recordsVector(l) && b.mode == BrushMode.Paint && tool != Tool.Clone) l else null
-        strokes.begin(l, b, color, symmetry, b.smoothing, p)
+        val lazy = if (strokeAssist.lazy && (tool == Tool.Brush || tool == Tool.Eraser) && b.mode != BrushMode.Smudge && b.mode != BrushMode.Clone) lazyRadiusDp * docPerDp else 0f
+        strokes.begin(l, b, color, symmetry, b.smoothing, p, lazy)
         invalidateView(); return true
     }
 
@@ -769,7 +792,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (vectorErasing) { vectorEraseAt(p.x, p.y); return }
         if (strokes.isActive) { strokes.add(constrain(p)); invalidateView() }
     }
-    fun strokeHold(): Boolean = strokes.isActive && strokes.snapToShape().also { if (it) invalidateView() }
+    fun strokeHold(): Boolean = strokes.isActive && (strokeAssist.snap?.let { strokes.snapToShape(it) } ?: false).also { if (it) invalidateView() }
     /** Where the clone stamp is currently sampling from (for the on-canvas crosshair). */
     fun cloneSampleAt(x: Float, y: Float): PointF? = cloneOffset?.let { PointF(x + it.x, y + it.y) } ?: cloneSource
 

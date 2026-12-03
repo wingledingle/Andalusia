@@ -82,6 +82,10 @@ import com.silpa.core.design.SkeuoToolKey
 import com.silpa.core.design.Spacing
 import com.silpa.engine.SelectOp
 import compose.icons.TablerIcons
+import compose.icons.tablericons.Check
+import compose.icons.tablericons.Writing
+import compose.icons.tablericons.WaveSine
+import compose.icons.tablericons.Shape
 import compose.icons.tablericons.AdjustmentsHorizontal
 import compose.icons.tablericons.ArrowBackUp
 import compose.icons.tablericons.ArrowForwardUp
@@ -430,6 +434,7 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
                     }
                     Tool.Brush, Tool.Eraser -> if (!vm.shapesOpen && vm.drawMode == DrawMode.Freehand) {
                         FilterChip(false, { vm.shapesOpen = true }, { Text("Lines & shapes") }, leadingIcon = { Icon(TablerIcons.Line, null, Modifier.size(16.dp)) })
+                        StrokeAssistChip(vm, compact)
                     } else {
                         IconButton({ vm.selectDrawMode(DrawMode.Freehand); vm.shapesOpen = false }, Modifier.size(40.dp)) { Icon(TablerIcons.X, "Close shapes", Modifier.size(18.dp)) }
                         DrawMode.entries.filter { it != DrawMode.Freehand }.forEach { m ->
@@ -535,6 +540,43 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
                 }
             }
             if (vm.tool == Tool.Select && vm.selectShape == SelectShape.Pen) Text("Paint to select with your current brush", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
+        }
+    }
+}
+
+fun StrokeAssist.icon() = when (this) {
+    StrokeAssist.Shape -> TablerIcons.Shape
+    StrokeAssist.Curve -> TablerIcons.WaveSine
+    StrokeAssist.Arc -> TablerIcons.Circle
+    StrokeAssist.Lazy -> TablerIcons.Writing
+    StrokeAssist.Smart -> TablerIcons.Wand
+}
+
+/** Stroke assist picker: each helper on its own, or Smart (all of them together). */
+@Composable
+private fun StrokeAssistChip(vm: StudioViewModel, compact: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        val a = vm.strokeAssist
+        if (compact) FilterChip(true, { open = true }, { Icon(a.icon(), "Stroke assist: ${a.label}", Modifier.size(20.dp)) })
+        else FilterChip(true, { open = true }, { Text(a.label) }, leadingIcon = { Icon(a.icon(), null, Modifier.size(16.dp)) })
+        androidx.compose.material3.DropdownMenu(open, { open = false }) {
+            Text("Stroke assist", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            StrokeAssist.entries.forEach { m ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Column { Text(m.label); Text(m.hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
+                    leadingIcon = { Icon(m.icon(), null, Modifier.size(20.dp)) },
+                    trailingIcon = { if (m == a) Icon(TablerIcons.Check, "Selected", Modifier.size(18.dp)) },
+                    onClick = { vm.selectStrokeAssist(m) },
+                    modifier = Modifier.widthIn(max = 340.dp)
+                )
+            }
+            if (a.lazy) Column(Modifier.padding(horizontal = 16.dp).widthIn(max = 340.dp)) {
+                Text("Lazy radius: ${vm.lazyRadiusDp.toInt()} dp", style = MaterialTheme.typography.labelMedium)
+                Slider(vm.lazyRadiusDp, vm::setLazyRadius, valueRange = 4f..80f)
+            }
+            Text("Brush StreamLine (in brush settings) still smooths every mode.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).widthIn(max = 340.dp))
         }
     }
 }
