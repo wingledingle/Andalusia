@@ -163,7 +163,7 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
             var a = b.flow * (if (b.opacityPressure) curve(pressure) else 1f)
             if (b.opacityJitter > 0) a *= 1f - b.opacityJitter * rnd.nextFloat()
             if (b.mode == BrushMode.Smudge) a = b.flow * (0.3f + 0.7f * curve(pressure))
-            var ang = b.angle + if (b.followDirection) Math.toDegrees(direction.toDouble()).toFloat() else 0f
+            var ang = b.angle + if (b.followDirection) Math.toDegrees(direction.toDouble()).toFloat() + (if (b.tip == TipShape.Flat || b.tip == TipShape.Rake) 90f else 0f) else 0f
             if (b.angleJitter > 0) ang += (rnd.nextFloat() - 0.5f) * 360f * b.angleJitter
             var px = x; var py = y
             if (b.scatter > 0) {
@@ -204,7 +204,10 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         return Color.argb(Color.alpha(c), mix(Color.red(c), Color.red(s)), mix(Color.green(c), Color.green(s)), mix(Color.blue(c), Color.blue(s)))
     }
 
+    private val patternShaders = HashMap<TonePattern, BitmapShader>()
+
     private fun grainShader(): BitmapShader? {
+        brush.pattern?.let { t -> return patternShaders.getOrPut(t) { BitmapShader(TipFactory.pattern(t), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT) } }
         if (brush.grain <= 0f) return null
         val bucket = (brush.grain * 10).toInt().coerceIn(1, 10)
         return grainShaders.getOrPut(bucket) {
@@ -250,7 +253,8 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
             dabMatrix.postTranslate(x - ox, y - oy)
             if (shader != null) {
                 dabMatrix.invert(inv)
-                localM.setScale(brush.grainScale * 2f, brush.grainScale * 2f); localM.postTranslate(-ox.toFloat(), -oy.toFloat()); localM.postConcat(inv)
+                val gs = if (brush.pattern != null) 1f else brush.grainScale * 2f
+                localM.setScale(gs, gs); localM.postTranslate(-ox.toFloat(), -oy.toFloat()); localM.postConcat(inv)
                 shader.setLocalMatrix(localM)
             }
             canvas.drawBitmap(tip, dabMatrix, dabPaint)

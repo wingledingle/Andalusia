@@ -14,8 +14,11 @@ import kotlin.math.max
 import kotlin.math.sin
 import kotlin.random.Random
 
-enum class TipShape { Round, Square, Chalk, Charcoal, Pencil, Splatter, Bristle, Flat, Star, Leaf, Cloud, Dots, Hatch, Image }
+enum class TipShape { Round, Square, Chalk, Charcoal, Pencil, Splatter, Bristle, Flat, Star, Leaf, Cloud, Dots, Hatch, Image, Hair, Sparkle, Heart, Triangle, Speckle, Rake, Rock, Scale }
 enum class BrushMode { Paint, Smudge, Erase }
+
+/** Canvas-anchored tone patterns (manga screentone, hatching), applied through the brush like paper grain. */
+enum class TonePattern { Dots, FineDots, Lines, Cross, DiagonalLines }
 
 /**
  * Everything that defines a brush. Sizes are in canvas pixels. Dynamics follow the usual
@@ -55,6 +58,8 @@ data class BrushSettings(
     val glow: Boolean = false,
     val tipImagePath: String? = null,
     val custom: Boolean = false,
+    /** Nullable so brushes saved before this field existed still load. */
+    val pattern: TonePattern? = null,
 ) : java.io.Serializable {
     private companion object { private const val serialVersionUID = 1L }
 }
@@ -135,6 +140,44 @@ object TipFactory {
             TipShape.Dots -> for (y in 0 until 5) for (x in 0 until 5) {
                 c.drawCircle(16f + x * 24f, 16f + y * 24f, 7f, p)
             }
+            TipShape.Hair -> { p.strokeWidth = 1.6f; repeat(60) {
+                val x = 10 + rnd.nextFloat() * (RES - 20); p.alpha = 120 + rnd.nextInt(135)
+                c.drawLine(x, 8f + rnd.nextFloat() * 20, x + (rnd.nextFloat() - 0.5f) * 14, RES - 8f - rnd.nextFloat() * 20, p) } }
+            TipShape.Sparkle -> {
+                val path = Path()
+                for (i in 0 until 8) {
+                    val rr = if (i % 2 == 0) r * 0.98f else r * 0.14f
+                    val a = -PI / 2 + i * PI / 4
+                    val x = r + (cos(a) * rr).toFloat(); val y = r + (sin(a) * rr).toFloat()
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                path.close(); c.drawPath(path, p)
+            }
+            TipShape.Heart -> {
+                val path = Path().apply {
+                    moveTo(r, RES * 0.88f)
+                    cubicTo(RES * 0.05f, RES * 0.55f, RES * 0.12f, RES * 0.08f, r, RES * 0.3f)
+                    cubicTo(RES * 0.88f, RES * 0.08f, RES * 0.95f, RES * 0.55f, r, RES * 0.88f); close()
+                }
+                c.drawPath(path, p)
+            }
+            TipShape.Triangle -> c.drawPath(Path().apply { moveTo(r, 6f); lineTo(RES - 6f, RES - 10f); lineTo(6f, RES - 10f); close() }, p)
+            TipShape.Speckle -> repeat(220) {
+                val a = rnd.nextFloat() * 2 * PI; val d = r * kotlin.math.sqrt(rnd.nextFloat()) * 0.95f
+                p.alpha = 160 + rnd.nextInt(95); c.drawCircle(r + (cos(a) * d).toFloat(), r + (sin(a) * d).toFloat(), 0.8f + rnd.nextFloat() * 1.4f, p)
+            }
+            TipShape.Rake -> for (i in 0 until 7) { p.alpha = 170 + rnd.nextInt(85); c.drawCircle(14f + i * (RES - 28f) / 6f, r, 5f, p) }
+            TipShape.Rock -> {
+                val path = Path()
+                for (i in 0 until 9) {
+                    val a = 2 * PI * i / 9; val rr = r * (0.6f + rnd.nextFloat() * 0.38f)
+                    val x = r + (cos(a) * rr).toFloat(); val y = r + (sin(a) * rr).toFloat()
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                path.close(); c.drawPath(path, p)
+            }
+            TipShape.Scale -> { p.style = Paint.Style.STROKE; p.strokeWidth = 6f
+                c.drawArc(10f, 10f, RES - 10f, RES - 10f, 200f, 140f, false, p); p.style = Paint.Style.FILL }
             TipShape.Hatch -> {
                 p.strokeWidth = 5f
                 for (i in -RES until RES step 16) c.drawLine(i.toFloat(), RES.toFloat(), i + RES.toFloat(), 0f, p)
@@ -157,6 +200,24 @@ object TipFactory {
         val tmp = Bitmap.createBitmap(a, RES, RES, Bitmap.Config.ARGB_8888)
         Canvas(out).drawBitmap(tmp, 0f, 0f, null)
         return out
+    }
+
+    private val patterns = HashMap<TonePattern, Bitmap>()
+
+    /** Tileable 1-bit tone patterns; drawn at canvas scale so they line up across strokes. */
+    @Synchronized
+    fun pattern(t: TonePattern): Bitmap = patterns.getOrPut(t) {
+        val n = when (t) { TonePattern.FineDots -> 8; TonePattern.Dots -> 14; else -> 12 }
+        val b = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b); val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
+        when (t) {
+            TonePattern.Dots -> c.drawCircle(n / 2f, n / 2f, n * 0.3f, p)
+            TonePattern.FineDots -> c.drawCircle(n / 2f, n / 2f, n * 0.22f, p)
+            TonePattern.Lines -> c.drawRect(0f, 0f, n.toFloat(), n * 0.3f, p)
+            TonePattern.Cross -> { c.drawRect(0f, 0f, n.toFloat(), n * 0.22f, p); c.drawRect(0f, 0f, n * 0.22f, n.toFloat(), p) }
+            TonePattern.DiagonalLines -> { p.strokeWidth = n * 0.22f; c.drawLine(-2f, n + 2f, n + 2f, -2f, p); c.drawLine(-2f - n, n + 2f, 2f, -2f, p); c.drawLine(n - 2f, 2f * n, 2f * n, n - 2f, p) }
+        }
+        b
     }
 
     private var grainBmp: Bitmap? = null
@@ -249,10 +310,10 @@ object BrushLibrary {
         add(b("Nature", "Snow") { copy(tip = TipShape.Round, hardness = 0.7f, size = 10f, scatter = 3f, sizeJitter = 0.8f, spacing = 2f) })
         add(b("Nature", "Stars") { copy(tip = TipShape.Star, size = 14f, scatter = 3f, sizeJitter = 0.8f, spacing = 2.5f, angleJitter = 1f) })
         // Comic
-        add(b("Comic", "Halftone") { copy(tip = TipShape.Dots, size = 60f, sizePressure = false) })
-        add(b("Comic", "Hatching") { copy(tip = TipShape.Hatch, size = 50f, sizePressure = false) })
+        add(b("Comic", "Halftone") { copy(tip = TipShape.Round, hardness = 0.9f, size = 60f, sizePressure = false, pattern = TonePattern.Dots) })
+        add(b("Comic", "Hatching") { copy(tip = TipShape.Round, hardness = 0.85f, size = 50f, sizePressure = false, pattern = TonePattern.DiagonalLines) })
         add(b("Comic", "Speed Liner") { copy(tip = TipShape.Round, hardness = 1f, size = 6f, minSize = 0f, velocityThin = 0.8f, smoothing = 0.8f) })
-        add(b("Comic", "Kake-ami") { copy(tip = TipShape.Hatch, size = 30f, followDirection = true) })
+        add(b("Comic", "Kake-ami") { copy(tip = TipShape.Round, hardness = 0.8f, size = 40f, opacityPressure = true, pattern = TonePattern.Cross) })
         // Calligraphy
         add(b("Calligraphy", "Chisel") { copy(tip = TipShape.Flat, size = 20f, angle = 45f, sizePressure = false) })
         add(b("Calligraphy", "Script") { copy(tip = TipShape.Round, hardness = 1f, size = 14f, minSize = 0.15f, pressureGamma = 1.4f, smoothing = 0.6f) })
@@ -269,6 +330,104 @@ object BrushLibrary {
         add(b("Smudge", "Liquify Push") { copy(tip = TipShape.Round, hardness = 0.6f, size = 70f, mode = BrushMode.Smudge, smudgeStrength = 0.98f, sizePressure = false) })
         add(b("Smudge", "Soft Blend") { copy(tip = TipShape.Round, hardness = 0.1f, size = 60f, mode = BrushMode.Smudge, smudgeStrength = 0.6f) })
         add(b("Smudge", "Texture Smudge") { copy(tip = TipShape.Chalk, size = 40f, mode = BrushMode.Smudge, smudgeStrength = 0.75f) })
+        // ---- Expanded library ----
+        // Sketching
+        add(b("Sketching", "2H Pencil") { copy(tip = TipShape.Pencil, size = 4f, minSize = 0.6f, opacity = 0.7f, opacityPressure = true, grain = 0.5f, spacing = 0.12f) })
+        add(b("Sketching", "4B Pencil") { copy(tip = TipShape.Pencil, size = 8f, minSize = 0.45f, opacityPressure = true, grain = 0.65f, spacing = 0.1f) })
+        add(b("Sketching", "Colour Pencil") { copy(tip = TipShape.Pencil, size = 7f, opacityPressure = true, grain = 0.9f, grainScale = 0.7f) })
+        add(b("Sketching", "Narinder") { copy(tip = TipShape.Speckle, size = 9f, opacityPressure = true, grain = 0.4f, spacing = 0.06f) })
+        add(b("Sketching", "Conté") { copy(tip = TipShape.Charcoal, size = 18f, opacityPressure = true, grain = 0.8f, followDirection = true) })
+        add(b("Sketching", "Soft Graphite") { copy(tip = TipShape.Round, hardness = 0.5f, size = 12f, opacity = 0.6f, opacityPressure = true, grain = 0.7f) })
+        add(b("Sketching", "Construction") { copy(tip = TipShape.Round, hardness = 0.9f, size = 3f, opacity = 0.5f, sizePressure = false, smoothing = 0.5f) })
+        // Inking
+        add(b("Inking", "Kabura Pen") { copy(tip = TipShape.Round, hardness = 0.97f, size = 7f, minSize = 0.15f, pressureGamma = 1.2f, smoothing = 0.45f) })
+        add(b("Inking", "Spoon Pen") { copy(tip = TipShape.Round, hardness = 0.95f, size = 16f, minSize = 0.25f, smoothing = 0.4f) })
+        add(b("Inking", "Crow Quill") { copy(tip = TipShape.Flat, size = 10f, angle = 30f, minSize = 0.05f, pressureGamma = 1.8f, smoothing = 0.45f) })
+        add(b("Inking", "Ballpoint") { copy(tip = TipShape.Round, hardness = 0.85f, size = 3.5f, minSize = 0.6f, grain = 0.25f, opacityPressure = true) })
+        add(b("Inking", "Felt Liner") { copy(tip = TipShape.Round, hardness = 0.8f, size = 7f, sizePressure = false, grain = 0.15f) })
+        add(b("Inking", "Tapered Liner") { copy(tip = TipShape.Round, hardness = 1f, size = 10f, minSize = 0f, velocityThin = 0.4f, smoothing = 0.55f) })
+        add(b("Inking", "Bamboo") { copy(tip = TipShape.Bristle, size = 22f, minSize = 0.15f, followDirection = true, grain = 0.4f, opacityPressure = true) })
+        add(b("Inking", "Syrup") { copy(tip = TipShape.Round, hardness = 0.99f, size = 14f, minSize = 0.3f, smoothing = 0.85f) })
+        // Painting
+        add(b("Painting", "Filbert") { copy(tip = TipShape.Flat, roundness = 0.7f, size = 36f, followDirection = true, wetMix = 0.3f, flow = 0.8f) })
+        add(b("Painting", "Fan Brush") { copy(tip = TipShape.Rake, size = 40f, followDirection = true, opacity = 0.8f, wetMix = 0.2f) })
+        add(b("Painting", "Impasto") { copy(tip = TipShape.Bristle, size = 40f, followDirection = true, wetMix = 0.6f, spacing = 0.04f) })
+        add(b("Painting", "Dry Bristle") { copy(tip = TipShape.Bristle, size = 34f, grain = 0.7f, followDirection = true, opacityPressure = true) })
+        add(b("Painting", "Rough Blocking") { copy(tip = TipShape.Square, size = 48f, angleJitter = 0.15f, grain = 0.3f, flow = 0.85f) })
+        add(b("Painting", "Soft Round") { copy(tip = TipShape.Round, hardness = 0.25f, size = 45f, opacityPressure = true, flow = 0.5f) })
+        add(b("Painting", "Hard Round") { copy(tip = TipShape.Round, hardness = 0.98f, size = 28f, opacityPressure = true) })
+        add(b("Painting", "Glazing") { copy(tip = TipShape.Round, hardness = 0.6f, size = 40f, opacity = 0.35f, flow = 0.6f) })
+        add(b("Painting", "Concept Square") { copy(tip = TipShape.Square, size = 30f, opacityPressure = true, flow = 0.7f, followDirection = true) })
+        add(b("Painting", "Smooth Blender") { copy(tip = TipShape.Round, hardness = 0.2f, size = 60f, mode = BrushMode.Smudge, smudgeStrength = 0.7f) })
+        // Watercolor
+        add(b("Watercolor", "Flat Wash") { copy(tip = TipShape.Flat, size = 60f, opacity = 0.45f, flow = 0.3f, wetMix = 0.4f, followDirection = true) })
+        add(b("Watercolor", "Salt Texture") { copy(tip = TipShape.Speckle, size = 80f, opacity = 0.5f, angleJitter = 1f, scatter = 0.2f) })
+        add(b("Watercolor", "Edge Darkening") { copy(tip = TipShape.Round, hardness = 0.75f, size = 40f, opacity = 0.4f, flow = 0.25f, grain = 0.5f) })
+        add(b("Watercolor", "Detail Round") { copy(tip = TipShape.Round, hardness = 0.55f, size = 10f, minSize = 0.15f, opacity = 0.65f, wetMix = 0.25f) })
+        add(b("Watercolor", "Splatter") { copy(tip = TipShape.Splatter, size = 70f, opacity = 0.6f, scatter = 0.8f, angleJitter = 1f, sizeJitter = 0.5f, spacing = 0.6f) })
+        add(b("Watercolor", "Lifting") { copy(tip = TipShape.Cloud, size = 60f, mode = BrushMode.Erase, flow = 0.15f) })
+        // Airbrush
+        add(b("Airbrush", "Fine Air") { copy(tip = TipShape.Round, hardness = 0.2f, size = 18f, flow = 0.12f, sizePressure = false, opacityPressure = true) })
+        add(b("Airbrush", "Speckled Air") { copy(tip = TipShape.Speckle, size = 70f, flow = 0.5f, angleJitter = 1f) })
+        add(b("Airbrush", "Gradient Air") { copy(tip = TipShape.Round, hardness = 0f, size = 200f, flow = 0.04f, sizePressure = false) })
+        add(b("Airbrush", "Stipple") { copy(tip = TipShape.Speckle, size = 40f, angleJitter = 1f, scatter = 0.3f, sizeJitter = 0.3f, spacing = 0.35f) })
+        // Markers
+        add(b("Markers", "Chisel Marker") { copy(tip = TipShape.Flat, size = 24f, angle = 45f, opacity = 0.65f, sizePressure = false) })
+        add(b("Markers", "Brush Marker") { copy(tip = TipShape.Leaf, size = 20f, minSize = 0.2f, opacity = 0.7f, followDirection = true) })
+        add(b("Markers", "Copic Blender") { copy(tip = TipShape.Round, hardness = 0.4f, size = 30f, mode = BrushMode.Smudge, smudgeStrength = 0.55f) })
+        add(b("Markers", "Dry Marker") { copy(tip = TipShape.Flat, size = 26f, opacity = 0.7f, grain = 0.6f, followDirection = true) })
+        add(b("Markers", "Paint Marker") { copy(tip = TipShape.Round, hardness = 0.95f, size = 14f, sizePressure = false) })
+        add(b("Markers", "Neon") { copy(tip = TipShape.Round, hardness = 0.6f, size = 16f, glow = true, sizePressure = false, smoothing = 0.4f) })
+        // Textures
+        add(b("Textures", "Rock") { copy(tip = TipShape.Rock, size = 40f, angleJitter = 1f, sizeJitter = 0.5f, scatter = 0.4f, spacing = 0.7f) })
+        add(b("Textures", "Fur") { copy(tip = TipShape.Hair, size = 40f, followDirection = true, angleJitter = 0.1f, spacing = 0.15f) })
+        add(b("Textures", "Fabric Weave") { copy(tip = TipShape.Round, hardness = 0.7f, size = 60f, opacity = 0.6f, sizePressure = false, pattern = TonePattern.Cross) })
+        add(b("Textures", "Scales") { copy(tip = TipShape.Scale, size = 30f, spacing = 0.7f, sizePressure = false) })
+        add(b("Textures", "Concrete") { copy(tip = TipShape.Speckle, size = 90f, angleJitter = 1f, grain = 0.9f, flow = 0.4f) })
+        add(b("Textures", "Bark") { copy(tip = TipShape.Charcoal, size = 50f, followDirection = true, grain = 0.7f, angleJitter = 0.05f) })
+        add(b("Textures", "Rust") { copy(tip = TipShape.Splatter, size = 60f, angleJitter = 1f, sizeJitter = 0.6f, flow = 0.5f, hueJitter = 0.04f) })
+        add(b("Textures", "Paper Grain") { copy(tip = TipShape.Round, hardness = 0.3f, size = 80f, grain = 1f, grainScale = 2f, flow = 0.4f) })
+        // Effects
+        add(b("Effects", "Hearts") { copy(tip = TipShape.Heart, size = 26f, scatter = 1.2f, sizeJitter = 0.6f, angleJitter = 0.3f, spacing = 1.4f) })
+        add(b("Effects", "Twinkle") { copy(tip = TipShape.Sparkle, size = 30f, scatter = 1.5f, sizeJitter = 0.7f, spacing = 1.6f, glow = true) })
+        add(b("Effects", "Confetti") { copy(tip = TipShape.Triangle, size = 18f, scatter = 2f, sizeJitter = 0.5f, angleJitter = 1f, hueJitter = 1f, spacing = 1.2f) })
+        add(b("Effects", "Light Beam") { copy(tip = TipShape.Round, hardness = 0f, size = 90f, flow = 0.15f, glow = true, sizePressure = false) })
+        add(b("Effects", "Fire") { copy(tip = TipShape.Cloud, size = 50f, flow = 0.35f, hueJitter = 0.08f, glow = true, angleJitter = 1f) })
+        add(b("Effects", "Magic Dust") { copy(tip = TipShape.Speckle, size = 50f, glow = true, scatter = 0.6f, flow = 0.6f) })
+        add(b("Effects", "Bubbles") { copy(tip = TipShape.Scale, size = 30f, scatter = 1.6f, sizeJitter = 0.7f, angleJitter = 1f, spacing = 1.5f) })
+        // Nature
+        add(b("Nature", "Pine Needles") { copy(tip = TipShape.Hair, size = 30f, angleJitter = 0.4f, sizeJitter = 0.3f, spacing = 0.25f) })
+        add(b("Nature", "Bushes") { copy(tip = TipShape.Cloud, size = 60f, flow = 0.6f, sizeJitter = 0.4f, angleJitter = 1f, hueJitter = 0.05f, spacing = 0.3f) })
+        add(b("Nature", "Petals") { copy(tip = TipShape.Leaf, size = 22f, scatter = 1.5f, sizeJitter = 0.5f, angleJitter = 1f, hueJitter = 0.08f, spacing = 0.9f) })
+        add(b("Nature", "Pebbles") { copy(tip = TipShape.Rock, size = 22f, scatter = 1.2f, sizeJitter = 0.6f, angleJitter = 1f, spacing = 1f) })
+        add(b("Nature", "Rain") { copy(tip = TipShape.Flat, roundness = 0.12f, size = 26f, angle = 75f, sizePressure = false, spacing = 1.1f, scatter = 2.2f, sizeJitter = 0.5f, opacity = 0.6f) })
+        add(b("Nature", "Water Ripples") { copy(tip = TipShape.Scale, size = 50f, sizeJitter = 0.5f, spacing = 0.8f, opacity = 0.7f) })
+        add(b("Nature", "Moss") { copy(tip = TipShape.Speckle, size = 40f, hueJitter = 0.05f, angleJitter = 1f, flow = 0.7f) })
+        // Comic
+        add(b("Comic", "Dot Tone 10%") { copy(tip = TipShape.Round, hardness = 0.95f, size = 50f, sizePressure = false, pattern = TonePattern.FineDots) })
+        add(b("Comic", "Crosshatch") { copy(tip = TipShape.Round, hardness = 0.85f, size = 50f, sizePressure = false, pattern = TonePattern.Cross) })
+        add(b("Comic", "Sparkle Tone") { copy(tip = TipShape.Sparkle, size = 24f, scatter = 1f, sizeJitter = 0.5f, spacing = 1.2f) })
+        add(b("Comic", "Hair Strands") { copy(tip = TipShape.Round, hardness = 1f, size = 5f, minSize = 0f, pressureGamma = 1.5f, velocityThin = 0.5f, smoothing = 0.6f) })
+        add(b("Comic", "Blush Lines") { copy(tip = TipShape.Round, hardness = 0.4f, size = 40f, opacity = 0.8f, sizePressure = false, pattern = TonePattern.DiagonalLines) })
+        add(b("Comic", "Shine") { copy(tip = TipShape.Round, hardness = 0.9f, size = 10f, minSize = 0f, glow = true, smoothing = 0.6f) })
+        // Calligraphy
+        add(b("Calligraphy", "Italic Nib") { copy(tip = TipShape.Flat, size = 18f, angle = 35f, sizePressure = false, smoothing = 0.5f) })
+        add(b("Calligraphy", "Copperplate") { copy(tip = TipShape.Round, hardness = 1f, size = 10f, minSize = 0.08f, pressureGamma = 2f, smoothing = 0.6f) })
+        add(b("Calligraphy", "Brush Lettering") { copy(tip = TipShape.Leaf, size = 24f, minSize = 0.1f, followDirection = true, smoothing = 0.55f) })
+        add(b("Calligraphy", "Monoline Script") { copy(tip = TipShape.Round, hardness = 1f, size = 8f, sizePressure = false, smoothing = 0.75f) })
+        // Pixel
+        add(b("Pixel", "Pixel 2px") { copy(tip = TipShape.Square, size = 2f, sizePressure = false, spacing = 0.4f, smoothing = 0f) })
+        add(b("Pixel", "Pixel 8px") { copy(tip = TipShape.Square, size = 8f, sizePressure = false, spacing = 0.25f, smoothing = 0f) })
+        add(b("Pixel", "Dither") { copy(tip = TipShape.Square, size = 16f, sizePressure = false, spacing = 0.3f, smoothing = 0f, pattern = TonePattern.FineDots) })
+        // Erasers
+        add(b("Erasers", "Pencil Eraser") { copy(tip = TipShape.Round, hardness = 0.9f, size = 8f, mode = BrushMode.Erase) })
+        add(b("Erasers", "Kneaded Eraser") { copy(tip = TipShape.Cloud, size = 50f, mode = BrushMode.Erase, flow = 0.2f) })
+        add(b("Erasers", "Tone Eraser") { copy(tip = TipShape.Round, hardness = 0.9f, size = 40f, mode = BrushMode.Erase, sizePressure = false, pattern = TonePattern.Dots) })
+        add(b("Erasers", "Big Wipe") { copy(tip = TipShape.Square, size = 200f, mode = BrushMode.Erase, sizePressure = false) })
+        // Smudge
+        add(b("Smudge", "Bristle Smear") { copy(tip = TipShape.Bristle, size = 40f, mode = BrushMode.Smudge, smudgeStrength = 0.8f) })
+        add(b("Smudge", "Water Drag") { copy(tip = TipShape.Cloud, size = 60f, mode = BrushMode.Smudge, smudgeStrength = 0.65f) })
+        add(b("Smudge", "Hair Flick") { copy(tip = TipShape.Hair, size = 30f, mode = BrushMode.Smudge, smudgeStrength = 0.9f, followDirection = true) })
     }
 
     val sets: List<String> get() = all.map { it.set }.distinct()
