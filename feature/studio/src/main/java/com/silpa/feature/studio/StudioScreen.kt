@@ -471,6 +471,7 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
                         TextButton(vm::deselect) { Text("Deselect") }
                         TextButton({ vm.copyToNewLayer(false) }) { Text("Copy → layer") }
                         TextButton({ vm.copyToNewLayer(true) }) { Text("Cut → layer") }
+                        TextButton(vm::saveToBank) { Text("Save to Bank") }
                         TextButton(vm::fillSelected) { Text("Fill") }
                         TextButton(vm::clearSelected) { Text("Clear") }
                     }

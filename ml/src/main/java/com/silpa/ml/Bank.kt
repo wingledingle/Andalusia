@@ -36,8 +36,33 @@ data class BankItem(
     val width: Int,
     val height: Int,
     val parent: String? = null,
+    /** Has a transparent background (a cut-out object rather than a full picture). */
+    val cutout: Boolean = false,
 ) {
-    val tags: List<String> get() = (listOf(category, style) + colors + labels.take(3)).distinct()
+    val orientation: String get() = orientationOf(width, height)
+    val tags: List<String> get() = (listOf(category, style, orientation) + (if (cutout) listOf("Cutout") else emptyList()) + colors + labels.take(3)).distinct()
+
+    companion object {
+        fun orientationOf(w: Int, h: Int): String = when {
+            w <= 0 || h <= 0 -> "Square"
+            w > h * 1.15f -> "Landscape"
+            h > w * 1.15f -> "Portrait"
+            else -> "Square"
+        }
+
+        /** True when a clear share of the image is transparent, most of it around the edges. */
+        fun isCutout(bmp: Bitmap): Boolean {
+            if (!bmp.hasAlpha()) return false
+            val s = Bitmap.createScaledBitmap(bmp, 64, 64, true)
+            val px = IntArray(64 * 64); s.getPixels(px, 0, 64, 0, 0, 64, 64)
+            val clear = px.count { (it ushr 24) < 16 }
+            var edge = 0; var edgeClear = 0
+            for (i in 0 until 64) for (j in intArrayOf(0, 63)) {
+                edge += 2; if ((px[j * 64 + i] ushr 24) < 16) edgeClear++; if ((px[i * 64 + j] ushr 24) < 16) edgeClear++
+            }
+            return clear > px.size * 0.05f && edgeClear > edge * 0.5f
+        }
+    }
 }
 
 data class SmartFolder(val id: String, val name: String, val category: String?, val query: String, val color: String?)
@@ -67,13 +92,18 @@ class Bank private constructor(private val context: Context) {
             if (loaded) return@withLock
             if (indexFile.exists()) runCatching {
                 val j = JSONObject(indexFile.readText())
-                _items.value = j.getJSONArray("items").let { a -> (0 until a.length()).mapNotNull { fromJson(a.getJSONObject(it)) } }
+                val arr = j.getJSONArray("items")
+                _items.value = (0 until arr.length()).mapNotNull { fromJson(arr.getJSONObject(it)) }
+                // Items saved before cut-out tagging get it computed once, then stored.
+                if ((0 until arr.length()).any { !arr.getJSONObject(it).has("cutout") }) persistLater = true
                 _folders.value = j.optJSONArray("folders")?.let { a -> (0 until a.length()).map { val o = a.getJSONObject(it)
                     SmartFolder(o.getString("id"), o.getString("name"), o.optString("category").ifBlank { null }, o.optString("query"), o.optString("color").ifBlank { null }) } }.orEmpty()
             }
             loaded = true
+            if (persistLater) { persistLater = false; runCatching { persist() } }
         }
     }
+    private var persistLater = false
 
     /** Seeds the bank with the bundled CC0 artwork on first launch (pre-labelled, so they also teach the sorter). */
     suspend fun ensureStarter(art: List<Triple<String, Int, String>>) {
@@ -99,6 +129,9 @@ class Bank private constructor(private val context: Context) {
         val e1 = old.embedding; val e2 = a.embedding
         return if (e1 != null && e2 != null) Analyzer.cosine(e1, e2) > 0.97f else old.palette == a.palette
     }
+
+    /** On-device screening findings for a gallery upload (see [Analyzer.screen]). */
+    suspend fun screen(bmp: Bitmap): Set<String> = withContext(Dispatchers.Default) { runCatching { analyzer.screen(bmp) }.getOrDefault(emptySet()) }
 
     private fun examples() = _items.value.filter { it.embedding != null && (it.corrected || it.source.startsWith("Silpa starter")) }.map { it.embedding!! to it.category }
 
@@ -132,7 +165,7 @@ class Bank private constructor(private val context: Context) {
         val scaled = if (s < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * s).toInt(), (bmp.height * s).toInt(), true) else bmp
         val f = File(dir, "$id.png")
         withContext(Dispatchers.IO) { FileOutputStream(f).use { scaled.compress(Bitmap.CompressFormat.PNG, 100, it) } }
-        val item = BankItem(id, f, category, a.labels, a.colorNames, a.palette, a.style, a.hash, a.embedding, System.currentTimeMillis(), corrected, source, scaled.width, scaled.height, parent)
+        val item = BankItem(id, f, category, a.labels, a.colorNames, a.palette, a.style, a.hash, a.embedding, System.currentTimeMillis(), corrected, source, scaled.width, scaled.height, parent, BankItem.isCutout(scaled))
         mutex.withLock { _items.value = listOf(item) + _items.value; persist() }
         return item
     }
@@ -174,7 +207,7 @@ class Bank private constructor(private val context: Context) {
     private fun toJson(i: BankItem) = JSONObject().apply {
         put("id", i.id); put("file", i.file.name); put("category", i.category); put("labels", JSONArray(i.labels)); put("colors", JSONArray(i.colors))
         put("palette", JSONArray(i.palette)); put("style", i.style); put("hash", i.hash); put("added", i.added); put("corrected", i.corrected)
-        put("source", i.source); put("w", i.width); put("h", i.height); put("parent", i.parent ?: "")
+        put("source", i.source); put("w", i.width); put("h", i.height); put("parent", i.parent ?: ""); put("cutout", i.cutout)
         i.embedding?.let { e -> put("emb", JSONArray().apply { e.forEach { put(it.toDouble()) } }) }
     }
 
@@ -184,7 +217,8 @@ class Bank private constructor(private val context: Context) {
         return BankItem(o.getString("id"), f, o.getString("category"), strs("labels"), strs("colors"),
             o.optJSONArray("palette")?.let { a -> (0 until a.length()).map { a.getInt(it) } }.orEmpty(),
             o.optString("style"), o.optLong("hash"), o.optJSONArray("emb")?.let { a -> FloatArray(a.length()) { a.getDouble(it).toFloat() } },
-            o.optLong("added"), o.optBoolean("corrected"), o.optString("source"), o.optInt("w"), o.optInt("h"), o.optString("parent").ifBlank { null })
+            o.optLong("added"), o.optBoolean("corrected"), o.optString("source"), o.optInt("w"), o.optInt("h"), o.optString("parent").ifBlank { null },
+            if (o.has("cutout")) o.optBoolean("cutout") else runCatching { BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = 8 })?.let(BankItem::isCutout) }.getOrNull() ?: false)
     }
 
     companion object {

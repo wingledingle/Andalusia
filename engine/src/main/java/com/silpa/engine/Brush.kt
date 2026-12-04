@@ -64,6 +64,8 @@ data class BrushSettings(
     val dualTip: TipShape? = null,
     val dualScale: Float = 0.6f,
     val dualScatter: Float = 0.5f,
+    /** Turn the tip with the pen's barrel direction (styluses that report orientation). */
+    val penOrientation: Boolean = false,
 ) : java.io.Serializable {
     private companion object { private const val serialVersionUID = 1L }
 }

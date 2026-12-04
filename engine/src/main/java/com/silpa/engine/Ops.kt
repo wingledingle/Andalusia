@@ -490,6 +490,7 @@ enum class FilterKind(val label: String, val params: List<Pair<String, ClosedFlo
     Sepia("Sepia", emptyList(), emptyList()),
     Threshold("Threshold", listOf("Level" to 0f..255f), listOf(128f)),
     GradientMap("Gradient Map", emptyList(), emptyList()),
+    RadialBlur("Radial Blur", listOf("Amount" to 0.02f..0.6f, "Center X" to 0f..1f, "Center Y" to 0f..1f, "Spin" to 0f..1f), listOf(0.2f, 0.5f, 0.5f, 0f)),
 }
 
 object Filters {
@@ -520,6 +521,7 @@ object Filters {
                 val out = when (kind) {
                     FilterKind.GaussianBlur -> blur(px, w, h, v[0])
                     FilterKind.MotionBlur -> motionBlur(px, w, h, v[0], v[1])
+                    FilterKind.RadialBlur -> radialBlur(px, w, h, v[0], v[1], v[2], v[3] >= 0.5f)
                     FilterKind.Sharpen -> {
                         val b = blur(px, w, h, v[1])
                         IntArray(px.size) { i -> mapRgb(px[i]) { ch, s -> (s + (s - ch(b[i])) * v[0]) } }
@@ -622,6 +624,32 @@ object Filters {
                 d[y * w + x] = acc * inv
                 acc += s[(y + r + 1).coerceAtMost(h - 1) * w + x] - s[(y - r).coerceAtLeast(0) * w + x]
             }
+        }
+    }
+
+    /**
+     * Radial blur around a centre ([cxN], [cyN] in 0..1 of the image). Zoom mode streaks pixels toward
+     * the centre; spin mode blurs along circles around it. Blur grows with distance from the centre.
+     */
+    fun radialBlur(px: IntArray, w: Int, h: Int, amount: Float, cxN: Float, cyN: Float, spin: Boolean): IntArray {
+        val cx = cxN * (w - 1); val cy = cyN * (h - 1)
+        val steps = 24
+        return IntArray(px.size) { i ->
+            val x = i % w; val y = i / w
+            val dx = x - cx; val dy = y - cy
+            var a = 0f; var r = 0f; var g = 0f; var b = 0f
+            for (s in 0 until steps) {
+                val t = (s.toFloat() / (steps - 1) - 0.5f) * amount
+                val sx: Float; val sy: Float
+                if (spin) {
+                    val ang = t * 0.8f; val c = cos(ang); val sn = sin(ang)
+                    sx = cx + dx * c - dy * sn; sy = cy + dx * sn + dy * c
+                } else { val k = 1f + t; sx = cx + dx * k; sy = cy + dy * k }
+                val c = px[sy.roundToInt().coerceIn(0, h - 1) * w + sx.roundToInt().coerceIn(0, w - 1)]
+                val ca = (c ushr 24) / 255f
+                a += ca; r += ((c shr 16) and 255) * ca; g += ((c shr 8) and 255) * ca; b += (c and 255) * ca
+            }
+            if (a <= 0.001f) 0 else Color.argb((a / steps * 255).roundToInt().coerceIn(0, 255), (r / a).roundToInt().coerceIn(0, 255), (g / a).roundToInt().coerceIn(0, 255), (b / a).roundToInt().coerceIn(0, 255))
         }
     }
 

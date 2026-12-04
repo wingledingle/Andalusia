@@ -29,11 +29,13 @@ data class GalleryPost(
     val id: String, val userId: String, val artist: String, val title: String, val description: String,
     val tags: List<String>, val license: License, val allowBank: Boolean, val imageUrl: String, val thumbUrl: String,
     val width: Int, val height: Int, val likes: Int, val comments: Int, val status: PostStatus, val createdAt: String,
-    val featured: Boolean = false, val timelapseUrl: String? = null,
+    val featured: Boolean = false, val timelapseUrl: String? = null, val mature: Boolean = false,
 )
 
 data class GalleryComment(val id: String, val userId: String, val artist: String, val body: String, val createdAt: String)
 data class MyProfile(val id: String, val displayName: String, val acceptedTerms: Boolean)
+/** Whether mature posts are shown; [birthDate] (yyyy-MM-dd) is null until the viewer gives it. */
+data class MatureSettings(val show: Boolean, val birthDate: String?)
 data class GalleryCollection(val id: String, val name: String, val isPublic: Boolean, val count: Int)
 
 class GalleryException(message: String) : Exception(message)
@@ -53,7 +55,8 @@ interface GalleryBackend {
     suspend fun block(userId: String)
     suspend fun unblock(userId: String)
     suspend fun blocked(): Set<String>
-    suspend fun publish(image: ByteArray, thumb: ByteArray, width: Int, height: Int, title: String, description: String, tags: List<String>, license: License, allowBank: Boolean, timelapse: ByteArray? = null)
+    suspend fun publish(image: ByteArray, thumb: ByteArray, width: Int, height: Int, title: String, description: String, tags: List<String>, license: License, allowBank: Boolean,
+                        timelapse: ByteArray? = null, mature: Boolean = false, autoFlags: Set<String> = emptySet())
     suspend fun deletePost(post: GalleryPost)
     suspend fun deleteAccount()
     val signedIn: Boolean
@@ -70,6 +73,10 @@ interface GalleryBackend {
     suspend fun removeFromCollection(collectionId: String, postId: String) {}
     suspend fun collectionPosts(collectionId: String): List<GalleryPost> = emptyList()
     suspend fun deleteCollection(collectionId: String) {}
+
+    // Mature content (hidden unless a signed-in adult turns it on; the server enforces the age check).
+    suspend fun matureSettings(): MatureSettings = MatureSettings(false, null)
+    suspend fun setMatureContent(show: Boolean, birthDate: String?) { throw GalleryException("Not available") }
 }
 
 /** Holds the configured backend; null when the app was built without Supabase keys. */
@@ -159,7 +166,7 @@ class SupabaseBackend(context: Context, private val url: String, private val ano
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
     private fun publicUrl(path: String) = "$url/storage/v1/object/public/artworks/$path"
-    private val select = "select=id,user_id,title,description,tags,license,allow_bank,image_path,thumb_path,width,height,like_count,comment_count,status,created_at,featured,timelapse_path,profiles(display_name)"
+    private val select = "select=id,user_id,title,description,tags,license,allow_bank,image_path,thumb_path,width,height,like_count,comment_count,status,created_at,featured,timelapse_path,mature,profiles(display_name)"
 
     fun parsePosts(body: String): List<GalleryPost> = JSONArray(body).let { a -> (0 until a.length()).map { i -> parsePost(a.getJSONObject(i)) } }
 
@@ -171,6 +178,7 @@ class SupabaseBackend(context: Context, private val url: String, private val ano
         o.optInt("width", 1), o.optInt("height", 1), o.optInt("like_count"), o.optInt("comment_count"),
         runCatching { PostStatus.valueOf(o.optString("status").replaceFirstChar { it.uppercase() }) }.getOrDefault(PostStatus.Pending), o.optString("created_at"),
         o.optBoolean("featured"), o.optString("timelapse_path").takeIf { it.isNotBlank() && it != "null" }?.let(::publicUrl),
+        o.optBoolean("mature"),
     )
 
     override suspend fun feed(feed: Feed, offset: Int, blocked: Set<String>) = withContext(Dispatchers.IO) {
@@ -294,7 +302,20 @@ class SupabaseBackend(context: Context, private val url: String, private val ano
         (0 until a.length()).map { a.getJSONObject(it).getString("blocked") }.toSet()
     }
 
-    override suspend fun publish(image: ByteArray, thumb: ByteArray, width: Int, height: Int, title: String, description: String, tags: List<String>, license: License, allowBank: Boolean, timelapse: ByteArray?) { withContext(Dispatchers.IO) {
+    override suspend fun matureSettings() = withContext(Dispatchers.IO) {
+        val me = uid ?: return@withContext MatureSettings(false, null)
+        session()
+        val o = JSONArray(check(http("GET", "/rest/v1/viewer_settings?select=birth_date,show_mature&user_id=eq.$me"))).optJSONObject(0)
+        MatureSettings(o?.optBoolean("show_mature") ?: false, o?.optString("birth_date")?.takeIf { it.isNotBlank() && it != "null" })
+    }
+
+    override suspend fun setMatureContent(show: Boolean, birthDate: String?) { withContext(Dispatchers.IO) {
+        session()
+        check(http("POST", "/rest/v1/rpc/set_mature_content", json(JSONObject().put("show", show).apply { if (birthDate != null) put("birth", birthDate) })))
+    } }
+
+    override suspend fun publish(image: ByteArray, thumb: ByteArray, width: Int, height: Int, title: String, description: String, tags: List<String>, license: License, allowBank: Boolean,
+                                 timelapse: ByteArray?, mature: Boolean, autoFlags: Set<String>) { withContext(Dispatchers.IO) {
         val me = session(); val key = UUID.randomUUID().toString()
         val img = "$me/$key.jpg"; val th = "$me/$key-thumb.jpg"; val tl = "$me/$key-timelapse.mp4"
         check(http("POST", "/storage/v1/object/artworks/$img", image, "image/jpeg"))
@@ -303,6 +324,7 @@ class SupabaseBackend(context: Context, private val url: String, private val ano
         check(http("POST", "/rest/v1/posts", json(JSONObject().put("title", title.take(80)).put("description", description.take(1000))
             .put("tags", JSONArray(tags.take(10))).put("license", license.key).put("allow_bank", allowBank)
             .put("image_path", img).put("thumb_path", th).put("width", width).put("height", height)
+            .put("mature", mature).put("auto_flags", JSONArray(autoFlags.filter { it.startsWith("device:") }.take(5)))
             .apply { if (timelapse != null) put("timelapse_path", tl) }), prefer = "return=minimal"))
     } }
 

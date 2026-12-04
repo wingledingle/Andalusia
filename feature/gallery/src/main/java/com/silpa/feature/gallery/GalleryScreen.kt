@@ -215,6 +215,7 @@ private fun PostTile(p: GalleryPost, liked: Boolean, onClick: () -> Unit) {
                 Text(p.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(p.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (p.mature) Text("18+", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(end = 4.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFFB3261E)).padding(horizontal = 4.dp, vertical = 1.dp))
             if (p.featured) Icon(TablerIcons.Star, "Featured", Modifier.size(14.dp).padding(end = 2.dp), tint = Color(0xFFE8B931))
             Icon(TablerIcons.Heart, null, Modifier.size(14.dp), tint = if (liked) Color(0xFFF28B6B) else MaterialTheme.colorScheme.onSurfaceVariant)
             Text(" ${p.likes}", style = MaterialTheme.typography.labelSmall)
@@ -425,8 +426,11 @@ private fun MyGallery(backend: GalleryBackend, onDismiss: () -> Unit) {
     val collections = remember { mutableStateListOf<GalleryCollection>() }
     var openCollection by remember { mutableStateOf<String?>(null) }
     val collectionPosts = remember { mutableStateListOf<GalleryPost>() }
+    var matureSettings by remember { mutableStateOf<MatureSettings?>(null) }
+    var askBirth by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         runCatching { me = backend.me(); name = me!!.displayName; mine.addAll(backend.myPosts()); blocked = backend.blocked(); collections.addAll(backend.collections()) }.onFailure { error = it.message }
+        matureSettings = runCatching { backend.matureSettings() }.getOrNull()
     }
     LaunchedEffect(openCollection) { collectionPosts.clear(); openCollection?.let { id -> runCatching { collectionPosts.addAll(backend.collectionPosts(id)) } } }
     fun act(f: suspend () -> Unit) = scope.launch { runCatching { f() }.onFailure { error = it.message } }
@@ -480,6 +484,19 @@ private fun MyGallery(backend: GalleryBackend, onDismiss: () -> Unit) {
                         }
                     }
                 }
+                Text("Content", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Show mature content", style = MaterialTheme.typography.bodyMedium)
+                        Text("Off by default. Only for people aged 18 or older; your date of birth stays private and can't be changed later.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    val ms = matureSettings
+                    Switch(ms?.show == true, { on ->
+                        if (ms == null) return@Switch
+                        if (on && ms.birthDate == null) askBirth = true
+                        else act { backend.setMatureContent(on, null); matureSettings = backend.matureSettings() }
+                    }, enabled = ms != null)
+                }
                 if (blocked.isNotEmpty()) {
                     Text("Blocked artists", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
                     blocked.forEach { b -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -491,6 +508,7 @@ private fun MyGallery(backend: GalleryBackend, onDismiss: () -> Unit) {
                 Text("Removes your profile, posts, comments and likes from the server. Artwork on your device is not affected.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        if (askBirth) BirthDateDialog(onDismiss = { askBirth = false }) { iso -> askBirth = false; act { backend.setMatureContent(true, iso); matureSettings = backend.matureSettings() } }
         deletePost?.let { p -> AlertDialog({ deletePost = null }, title = { Text("Delete “${p.title}”?") },
             confirmButton = { TextButton({ deletePost = null; act { backend.deletePost(p); mine.remove(p) } }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton({ deletePost = null }) { Text("Cancel") } }) }
@@ -513,6 +531,14 @@ fun PostToGalleryDialog(backend: GalleryBackend, artwork: Bitmap, defaultTitle: 
     var tags by remember { mutableStateOf("") }
     var license by remember { mutableStateOf(License.AllRights) }
     var allowBank by remember { mutableStateOf(false) }
+    var mature by remember { mutableStateOf(false) }
+    var flags by remember { mutableStateOf(emptySet<String>()) }
+    val ctx = LocalContext.current
+    // Automatic screening runs on the device before anything is uploaded.
+    LaunchedEffect(artwork) {
+        flags = com.silpa.ml.Bank.get(ctx).screen(artwork)
+        if ("device:mature" in flags) mature = true
+    }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val gate = remember { RulesGate(backend) }
@@ -527,7 +553,7 @@ fun PostToGalleryDialog(backend: GalleryBackend, artwork: Bitmap, defaultTitle: 
                             val (img, w, h) = artwork.jpeg(2048)
                             val (th, _, _) = artwork.jpeg(512, 85)
                             val tl = if (withTimelapse) runCatching { timelapse?.invoke() }.getOrNull() else null
-                            backend.publish(img, th, w, h, title.trim(), desc.trim(), tags.split(',', ' ', '#').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct(), license, allowBank, tl)
+                            backend.publish(img, th, w, h, title.trim(), desc.trim(), tags.split(',', ' ', '#').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct(), license, allowBank, tl, mature, flags)
                         }.onSuccess { onDone("Posted! It'll appear in the gallery once it's reviewed.") }.onFailure { error = it.message; busy = false }
                     }
                 }
@@ -552,7 +578,15 @@ fun PostToGalleryDialog(backend: GalleryBackend, artwork: Bitmap, defaultTitle: 
                 Text("Include a timelapse of how you drew it", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 Switch(withTimelapse, { withTimelapse = it })
             }
-            Text("Posts are reviewed before they appear.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Mature content", style = MaterialTheme.typography.bodyMedium)
+                    Text("Nudity, sexual themes or gore. Only shown to adults who turn it on.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(mature, { mature = it })
+            }
+            if ("device:mature" in flags) Text("Silpa's on-device check thinks this may be mature, so it's marked mature. A moderator will confirm.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            Text("Posts are checked automatically and reviewed by a person before they appear.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     }, confirmButton = {
@@ -560,4 +594,29 @@ fun PostToGalleryDialog(backend: GalleryBackend, artwork: Bitmap, defaultTitle: 
         else SilpaButton("Post", { publish() }, palette = SilpaSkeuo.Cobalt, enabled = title.isNotBlank())
     }, dismissButton = { TextButton(onDismiss, enabled = !busy) { Text("Cancel") } })
     gate.asking?.let { pending -> RulesDialog({ gate.asking = null; scope.launch { runCatching { backend.acceptTerms(); pending() }.onFailure { error = it.message; busy = false } } }) { gate.asking = null; busy = false } }
+}
+
+
+/** Age check: asks for a date of birth (sent once; the server refuses anyone under 18). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BirthDateDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    val state = androidx.compose.material3.rememberDatePickerState(
+        initialDisplayMode = androidx.compose.material3.DisplayMode.Input,
+        selectableDates = object : androidx.compose.material3.SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= System.currentTimeMillis()
+        },
+    )
+    androidx.compose.material3.DatePickerDialog(onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton({
+                val ms = state.selectedDateMillis ?: return@TextButton
+                onConfirm(java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(ms)))
+            }, enabled = state.selectedDateMillis != null) { Text("Confirm") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+    ) {
+        androidx.compose.material3.DatePicker(state, title = { Text("Your date of birth", Modifier.padding(start = 24.dp, top = 16.dp)) },
+            headline = { Text("Mature content is only for adults (18+)", Modifier.padding(start = 24.dp, end = 12.dp), style = MaterialTheme.typography.titleMedium) })
+    }
 }

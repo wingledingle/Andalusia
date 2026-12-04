@@ -43,7 +43,9 @@ class FakeGallery(files: List<Pair<String, File>>) : GalleryBackend {
     override suspend fun block(userId: String) = Unit
     override suspend fun unblock(userId: String) = Unit
     override suspend fun blocked() = emptySet<String>()
-    override suspend fun publish(image: ByteArray, thumb: ByteArray, width: Int, height: Int, title: String, description: String, tags: List<String>, license: License, allowBank: Boolean, timelapse: ByteArray?) = Unit
+    override suspend fun publish(image: ByteArray, thumb: ByteArray, width: Int, height: Int, title: String, description: String, tags: List<String>, license: License, allowBank: Boolean,
+                                 timelapse: ByteArray?, mature: Boolean, autoFlags: Set<String>) { published += mature to autoFlags }
+    val published = mutableListOf<Pair<Boolean, Set<String>>>()
     override suspend fun deletePost(post: GalleryPost) = Unit
     override suspend fun deleteAccount() = Unit
     override val signedIn = true

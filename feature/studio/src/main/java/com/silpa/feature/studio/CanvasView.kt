@@ -318,7 +318,28 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
             }
             canvas.restore()
         }
-        if (g.perspective > 0) {
+        if (g.perspective == CURVED_PERSPECTIVE && g.vps.size >= 2) {
+            val a = floatArrayOf(g.vps[0].x, g.vps[0].y); val b = floatArrayOf(g.vps[1].x, g.vps[1].y)
+            val pts = com.silpa.engine.Curvilinear.points(a, b)
+            canvas.save(); canvas.concat(viewM)
+            line.strokeWidth = 1f / scale() * density
+            val path = android.graphics.Path()
+            listOf(pts[0] to pts[1], pts[2] to pts[3]).forEachIndexed { k, (p, q) ->
+                line.color = if (k == 0) 0x80F28B6B.toInt() else 0x804CB4E6.toInt()
+                for (arc in com.silpa.engine.Curvilinear.family(p, q, 9)) {
+                    path.reset()
+                    if (!arc[2].isFinite()) { path.moveTo(p[0], p[1]); path.lineTo(q[0], q[1]) }
+                    else path.arcTo(arc[0] - arc[2], arc[1] - arc[2], arc[0] + arc[2], arc[1] + arc[2], arc[3], arc[4], true)
+                    canvas.drawPath(path, line)
+                }
+            }
+            canvas.restore()
+            pts.forEachIndexed { i, vp ->
+                val v = toView(vp[0], vp[1])
+                val hp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (i < 2) 0xFFF28B6B.toInt() else 0xFF4CB4E6.toInt() }
+                canvas.drawCircle(v.x, v.y, (if (g.editing && i < 2) 14 else 6) * density, hp)
+            }
+        } else if (g.perspective > 0) {
             line.strokeWidth = 1f * density
             val reach = hypot(width.toFloat(), height.toFloat()) * 2
             g.vps.take(g.perspective).forEachIndexed { i, vp ->
@@ -412,7 +433,12 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         val tilt = if (h < 0) e.getAxisValue(MotionEvent.AXIS_TILT, i) else e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h)
         val t = if (h < 0) e.eventTime else e.getHistoricalEventTime(h)
         val d = toDoc(x, y)
-        return StrokePoint(d.x, d.y, pr, tilt, t)
+        val orient = if (finger || e.getToolType(i) == MotionEvent.TOOL_TYPE_MOUSE) Float.NaN else {
+            val o = if (h < 0) e.getAxisValue(MotionEvent.AXIS_ORIENTATION, i) else e.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, i, h)
+            val v = FloatArray(9); viewM.getValues(v)
+            Math.toDegrees(o.toDouble()).toFloat() - Math.toDegrees(atan2(v[3], v[0]).toDouble()).toFloat()
+        }
+        return StrokePoint(d.x, d.y, pr, tilt, t, orient)
     }
 
     private val longPress = Runnable {

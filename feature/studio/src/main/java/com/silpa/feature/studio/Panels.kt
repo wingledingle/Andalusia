@@ -95,6 +95,7 @@ import compose.icons.tablericons.Edit
 import compose.icons.tablericons.Eye
 import compose.icons.tablericons.EyeOff
 import compose.icons.tablericons.FileImport
+import compose.icons.tablericons.FileExport
 import compose.icons.tablericons.Lock
 import compose.icons.tablericons.Photo
 import compose.icons.tablericons.Plus
@@ -150,9 +151,11 @@ private fun BrushPreview(b: BrushSettings, modifier: Modifier = Modifier) {
 fun BrushesPanel(vm: StudioViewModel, close: () -> Unit) {
     val sets = (if (vm.customBrushes.isNotEmpty()) listOf("My Brushes") else emptyList()) + BrushLibrary.sets
     var set by remember { mutableStateOf(vm.brush.set.takeIf { it in sets } ?: sets.first()) }
-    val abr = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importAbr) }
+    val abr = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importBrushes) }
+    val pack = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { it?.let(vm::exportBrushPack) }
     PanelSurface("Brush library", close, actions = {
-        IconButton({ abr.launch(arrayOf("*/*")) }) { Icon(TablerIcons.FileImport, "Import Photoshop brushes (.abr)") }
+        IconButton({ abr.launch(arrayOf("*/*")) }) { Icon(TablerIcons.FileImport, "Import brushes (.silpabrushes or Photoshop .abr)") }
+        if (vm.customBrushes.isNotEmpty()) IconButton({ pack.launch("My Brushes.${com.silpa.engine.BrushPack.EXT}") }) { Icon(TablerIcons.FileExport, "Export My Brushes as a brush pack") }
         IconButton({ vm.panel = Panel.BrushStudio }) { Icon(TablerIcons.Edit, "Edit brush") }
     }) {
         Row(Modifier.fillMaxSize()) {
@@ -230,6 +233,7 @@ fun BrushStudioPanel(vm: StudioViewModel, close: () -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text("Tip angle ${b.angle.roundToInt()}°", style = MaterialTheme.typography.bodyMedium)
                     SwitchRow("Follow stroke", b.followDirection) { v -> up { it.copy(followDirection = v) } }
+                    SwitchRow("Follow pen rotation", b.penOrientation) { v -> up { it.copy(penOrientation = v) } }
                 }
                 SkeuoKnob(value = b.angle, onValueChange = { v -> up { it.copy(angle = v) } }, valueRange = 0f..180f, knobSize = 72.dp, palette = SkeuoPalettes.Steel, accentColor = Color(0xFF4CB4E6))
             }

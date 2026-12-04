@@ -153,7 +153,8 @@ private fun Labeled(label: String, value: Float, range: ClosedFloatingPointRange
 private fun AddTab(vm: StudioViewModel) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(vm::importImageLayer) }
     var text by remember { mutableStateOf(false) }
-    ActionRow("Image Bank references", "Add references as layers, reference windows or stamp brushes") { vm.panel = Panel.Bank }
+    ActionRow("Image Bank references", "Add references as layers, reference windows, stamp brushes or palettes") { vm.panel = Panel.Bank }
+    ActionRow("Save to Image Bank", "Adds the selection, or the whole artwork, to your Image Bank") { vm.saveToBank() }
     ActionRow("Insert a photo", "Adds it as a new layer, ready to move and scale") { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
     ActionRow("Add text", "Type, pick a font, then position it") { text = true }
     ActionRow("Reference window", "Float a live snapshot of this canvas while you work") { vm.referenceImage = vm.compositor.renderPreview(1024) }
@@ -202,7 +203,7 @@ private fun AdjustTab(vm: StudioViewModel) {
     Text("Applies to “${vm.doc?.active?.name}”${if (vm.selection.active) " inside the selection" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     ActionRow("Clone stamp", "Tap where to copy from, then paint to copy it somewhere else") { vm.selectTool(Tool.Clone); vm.pickingCloneSource = true; vm.panel = Panel.None }
     Text("For changes you can edit later, use Layers → + → Adjustment layer.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
-    FilterKind.entries.forEach { k -> ActionRow(k.label) { open = k } }
+    FilterKind.entries.sortedBy { if (it == FilterKind.RadialBlur) FilterKind.MotionBlur.ordinal + 0.5 else it.ordinal.toDouble() }.forEach { k -> ActionRow(k.label) { open = k } }
     open?.let { FilterDialog(vm, it) { open = null } }
 }
 
@@ -270,7 +271,8 @@ private fun GuidesTab(vm: StudioViewModel) {
         Row(verticalAlignment = Alignment.CenterVertically) { Text("Isometric", Modifier.weight(1f)); Switch(g.isometric, { vm.guides = g.copy(isometric = it) }) }
     }
     Header("Perspective")
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf(0 to "Off", 1 to "1-point", 2 to "2-point", 3 to "3-point").forEach { (n, l) -> FilterChip(g.perspective == n, { vm.setPerspective(n) }, { Text(l) }) } }
+    Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf(0 to "Off", 1 to "1-point", 2 to "2-point", 3 to "3-point", CURVED_PERSPECTIVE to "Curved").forEach { (n, l) -> FilterChip(g.perspective == n, { vm.setPerspective(n) }, { Text(l) }) } }
+    if (g.perspective == CURVED_PERSPECTIVE) Text("Fisheye guides: drag the two horizon points to set the horizon and how strong the curve is.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (g.perspective > 0) Row(verticalAlignment = Alignment.CenterVertically) { Text("Move vanishing points", Modifier.weight(1f)); Switch(g.editing, { vm.guides = g.copy(editing = it) }) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) { Text("Drawing assist"); Text("Snaps strokes to guide lines", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -386,7 +388,7 @@ private fun ShareTab(vm: StudioViewModel, share: (java.io.File, String) -> Unit)
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri -> val f = pending; if (uri != null && f != null) vm.export(f, uri) }
     StudioViewModel.Format.entries.forEach { f ->
-        val needsAnim = f == StudioViewModel.Format.GIF || f == StudioViewModel.Format.MP4
+        val needsAnim = f == StudioViewModel.Format.GIF || f == StudioViewModel.Format.MP4 || f == StudioViewModel.Format.PNG_SEQUENCE
         if (needsAnim && vm.doc?.animation?.enabled != true) return@forEach
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { pending = f; save.launch(vm.exportName(f)) }.padding(vertical = 12.dp, horizontal = 8.dp)) {
@@ -496,6 +498,7 @@ fun StudioBankPanel(vm: StudioViewModel, close: () -> Unit) {
                 TextButton({ scope.launch { BitmapFactory.decodeFile(item.file.path)?.let { vm.addLayerWith(item.category.trimEnd('s'), fitted = it, thenTransform = true) } }; menu = null; close() }) { Text("Add as layer") }
                 TextButton({ vm.referenceImage = BitmapFactory.decodeFile(item.file.path); menu = null; close() }) { Text("Open as reference") }
                 TextButton({ BitmapFactory.decodeFile(item.file.path)?.let { vm.brushFromImage(it, "${item.category} stamp") }; menu = null }) { Text("Make stamp brush") }
+                TextButton({ BitmapFactory.decodeFile(item.file.path)?.let { vm.paletteFromImage(it, "${item.category} palette") }; menu = null }) { Text("Use as palette") }
                 TextButton({ menu = null }) { Text("Close") }
             }
         })

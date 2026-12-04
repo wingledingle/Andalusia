@@ -100,6 +100,24 @@ class Analyzer(context: Context) {
         return if (n == 0) 0f else hair.toFloat() / n
     }
 
+    /**
+     * On-device screening before a gallery upload. Returns "device:*" findings for moderators:
+     * "device:mature" when the classifier sees underwear or swimwear, "device:skin" when a person
+     * fills much of the frame with skin tones. These are hints, not verdicts; a person reviews every post.
+     */
+    fun screen(src: Bitmap): Set<String> {
+        val bmp = if (src.config != Bitmap.Config.ARGB_8888) src.copy(Bitmap.Config.ARGB_8888, false) else src
+        val flat = flatten(bmp)
+        val out = HashSet<String>()
+        val img = if (native) BitmapImageBuilder(flat).build() else null
+        val cats = if (img == null) emptyList() else runCatching { classifier?.classify(img)?.classificationResult()?.classifications()?.firstOrNull()?.categories() }.getOrNull().orEmpty()
+        if (cats.any { it.categoryName().lowercase() in MATURE_LABELS && it.score() > 0.15f }) out += "device:mature"
+        val skin = skinShare(flat)
+        val person = img != null && (runCatching { isFullPose(img) }.getOrDefault(false) || runCatching { detectFaces(flat).isNotEmpty() }.getOrDefault(false))
+        if (skin > 0.4f && (person || img == null)) out += "device:skin"
+        return out
+    }
+
     fun analyze(src: Bitmap, examples: List<Pair<FloatArray, String>>): Analysis {
         val bmp = if (src.config != Bitmap.Config.ARGB_8888) src.copy(Bitmap.Config.ARGB_8888, false) else src
         val flat = flatten(bmp)
@@ -281,6 +299,24 @@ class Analyzer(context: Context) {
                 h < 290 -> "purple"
                 else -> "pink"
             }
+        }
+
+        val MATURE_LABELS = setOf("brassiere", "bikini", "maillot", "maillot, tank suit", "swimming trunks", "bathing trunks")
+
+        /** Share of pixels in a common skin-tone range (YCbCr rule), sampled at 64×64. */
+        fun skinShare(b: Bitmap): Float {
+            val s = Bitmap.createScaledBitmap(b, 64, 64, true)
+            val px = IntArray(64 * 64); s.getPixels(px, 0, 64, 0, 0, 64, 64)
+            var n = 0
+            for (c in px) {
+                if ((c ushr 24) < 128) continue
+                val r = Color.red(c); val g = Color.green(c); val bl = Color.blue(c)
+                val y = 0.299f * r + 0.587f * g + 0.114f * bl
+                val cb = 128 - 0.168736f * r - 0.331264f * g + 0.5f * bl
+                val cr = 128 + 0.5f * r - 0.418688f * g - 0.081312f * bl
+                if (y > 60 && cb in 77f..127f && cr in 133f..173f) n++
+            }
+            return n / px.size.toFloat()
         }
 
         fun style(b: Bitmap): String {

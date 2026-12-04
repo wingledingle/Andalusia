@@ -1,5 +1,7 @@
 package com.silpa.feature.bank
 
+import androidx.compose.material3.IconButton
+import compose.icons.tablericons.Camera
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -125,16 +127,21 @@ fun BankScreen(modifier: Modifier = Modifier, incoming: List<Uri> = emptyList(),
         if (items.isEmpty()) { seeding = true; bank.ensureStarter(StarterArtwork.map { Triple(it.key, it.res, it.category) }); seeding = false }
     }
 
-    fun importUris(uris: List<Uri>) = scope.launch {
+    fun importUris(uris: List<Uri>, source: String = "Imported") = scope.launch {
         var added = 0; var parts = 0; var dupes = 0
         for (u in uris) {
             val bmp = withContext(Dispatchers.IO) {
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 ctx.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, o) }
                 var s = 1; while (maxOf(o.outWidth, o.outHeight) / s > 2048) s *= 2
-                ctx.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = s }) }
+                val raw = ctx.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = s }) }
+                // Camera photos are often stored sideways with an EXIF rotation; turn them upright.
+                val deg = runCatching { ctx.contentResolver.openInputStream(u)?.use { when (android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90; android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270; else -> 0 }  } }.getOrNull() ?: 0
+                if (raw != null && deg != 0) android.graphics.Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, android.graphics.Matrix().apply { postRotate(deg.toFloat()) }, true) else raw
             } ?: continue
-            when (val r = bank.import(bmp, "Imported")) {
+            when (val r = bank.import(bmp, source)) {
                 is ImportResult.Added -> { added++; parts += r.items.size - 1 }
                 is ImportResult.Duplicate -> dupes++
                 is ImportResult.Failed -> snack.showSnackbar(r.reason)
@@ -150,6 +157,17 @@ fun BankScreen(modifier: Modifier = Modifier, incoming: List<Uri> = emptyList(),
 
     LaunchedEffect(incoming) { if (incoming.isNotEmpty()) { importUris(incoming); onIncomingHandled() } }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(50)) { if (it.isNotEmpty()) importUris(it) }
+    var cameraUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val u = cameraUri?.let(Uri::parse)
+        if (ok && u != null) importUris(listOf(u), "Camera")
+    }
+    fun takePhoto() {
+        val f = java.io.File(java.io.File(ctx.cacheDir, "camera").apply { mkdirs() }, "photo_${System.currentTimeMillis()}.jpg")
+        val u = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+        cameraUri = u.toString()
+        runCatching { camera.launch(u) }.onFailure { scope.launch { snack.showSnackbar("No camera app found") } }
+    }
 
     val shown = remember(items, query, category, color, similarTo) {
         similarTo?.let { bank.similar(it) } ?: bank.search(items, query, category, color)
@@ -170,6 +188,7 @@ fun BankScreen(modifier: Modifier = Modifier, incoming: List<Uri> = emptyList(),
                             Text("Image Bank", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                             Text("${items.size} references · sorted automatically on your device", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        IconButton(::takePhoto, Modifier.size(48.dp)) { Icon(TablerIcons.Camera, "Take a photo for the bank") }
                         com.silpa.core.design.SilpaButton(text = "Add images", onClick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, palette = SilpaSkeuo.Cobalt)
                     }
                     if (busy > 0 || seeding) {

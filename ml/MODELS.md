@@ -10,5 +10,6 @@
 | `hair_segmenter.tflite` | Hair Segmentation | Hair category |
 
 Sources: https://ai.google.dev/edge/mediapipe/solutions/vision (model cards list the Apache-2.0 licence).
+Before a gallery post is uploaded, the classifier and face/pose models also run a quick safety check (`Analyzer.screen`): swimwear/underwear labels and a skin-tone share. The findings go to moderators as hints; they never block a post on their own.
 Patterns are detected without a model (autocorrelation periodicity, `Analyzer.patternScore`).
 Everything runs on the device; no image leaves the phone.

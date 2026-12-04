@@ -114,6 +114,9 @@ data class Workspace(val name: String, val docked: List<Panel>, val leftHanded: 
     }
 }
 
+/** [Guides.perspective] value for curved (4-point curvilinear) perspective. */
+const val CURVED_PERSPECTIVE = 4
+
 data class Guides(
     val grid: Boolean = false,
     val gridSize: Int = 100,
@@ -332,6 +335,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         1 -> listOf(PointF(d.width / 2f, d.height * 0.45f))
         2 -> listOf(PointF(-d.width * 0.3f, d.height * 0.45f), PointF(d.width * 1.3f, d.height * 0.45f))
         3 -> listOf(PointF(-d.width * 0.3f, d.height * 0.35f), PointF(d.width * 1.3f, d.height * 0.35f), PointF(d.width / 2f, d.height * 2.2f))
+        CURVED_PERSPECTIVE -> listOf(PointF(d.width * 0.02f, d.height * 0.5f), PointF(d.width * 0.98f, d.height * 0.5f))
         else -> emptyList()
     }
 
@@ -589,6 +593,28 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteCustomBrush(b: BrushSettings) { customBrushes.remove(b); persistBrushes() }
 
+    /** Imports a Silpa brush pack (.silpabrushes) or Photoshop brushes (.abr); the file type is sniffed. */
+    fun importBrushes(uri: Uri) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val head = withContext(Dispatchers.IO) { runCatching { ctx.contentResolver.openInputStream(uri)!!.use { val b = ByteArray(2); it.read(b); b } }.getOrNull() }
+        if (head != null && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()) {
+            busy = "Importing brush pack…"
+            val res = runCatching { withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { com.silpa.engine.BrushPack.read(it, File(ctx.filesDir, "brush_tips")) } } }
+            busy = null
+            res.onSuccess { list -> customBrushes += list; persistBrushes(); toast = "Imported ${list.size} brushes into My Brushes" }
+                .onFailure { toast = "Couldn't read that brush pack: ${it.message}" }
+        } else importAbr(uri)
+    }
+
+    /** Saves every brush in My Brushes as a shareable .silpabrushes pack. */
+    fun exportBrushPack(uri: Uri) = viewModelScope.launch {
+        val list = customBrushes.toList()
+        if (list.isEmpty()) { toast = "Save a brush to My Brushes first"; return@launch }
+        val ctx = getApplication<Application>()
+        val r = runCatching { withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri)!!.use { com.silpa.engine.BrushPack.write(list, it) } } }
+        toast = r.fold({ "Exported ${list.size} brushes" }, { "Export failed: ${it.message}" })
+    }
+
     fun importAbr(uri: Uri) = viewModelScope.launch {
         busy = "Importing brushes…"
         val ctx = getApplication<Application>()
@@ -730,11 +756,28 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     private var strokeStart: PointF? = null
     private var lockedDir: PointF? = null
+    private var lockedCurve: Pair<com.silpa.engine.Curvilinear.Circle, FloatArray>? = null
 
     /** Drawing assist: snap to perspective / grid directions once the stroke's direction is clear. */
     private fun constrain(p: StrokePoint): StrokePoint {
         val g = guides; val s = strokeStart ?: return p
         if (!g.assist || (g.perspective == 0 && !g.grid)) return p
+        if (g.perspective == CURVED_PERSPECTIVE && g.vps.size >= 2) {
+            val cv = com.silpa.engine.Curvilinear
+            var lock = lockedCurve
+            if (lock == null) {
+                val dx = p.x - s.x; val dy = p.y - s.y
+                val l = hypot(dx, dy)
+                if (l < 14f) return StrokePoint(s.x, s.y, p.pressure, p.tilt, p.time)
+                val pts = cv.points(floatArrayOf(g.vps[0].x, g.vps[0].y), floatArrayOf(g.vps[1].x, g.vps[1].y))
+                val pair = listOf(pts[0] to pts[1], pts[2] to pts[3]).maxBy { (a, b) -> val t = cv.tangent(a, b, s.x, s.y); abs(t[0] * dx / l + t[1] * dy / l) }
+                val c = cv.circleThrough(pair.first[0], pair.first[1], pair.second[0], pair.second[1], s.x, s.y)
+                lock = c to cv.tangent(pair.first, pair.second, s.x, s.y)
+                lockedCurve = lock
+            }
+            val q = cv.project(lock.first, s.x, s.y, lock.second, p.x, p.y)
+            return StrokePoint(q[0], q[1], p.pressure, p.tilt, p.time)
+        }
         var dir = lockedDir
         if (dir == null) {
             val dx = p.x - s.x; val dy = p.y - s.y
@@ -777,7 +820,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             strokes.cloneDx = off.x; strokes.cloneDy = off.y
         }
         val b = when { eraserTip -> toolBrush[Tool.Eraser]!!; else -> brush }
-        strokeStart = PointF(p.x, p.y); lockedDir = null
+        strokeStart = PointF(p.x, p.y); lockedDir = null; lockedCurve = null
         if (recordsVector(l) && (eraserTip || tool == Tool.Eraser)) {
             // Vector eraser: removes whole lines it touches.
             vectorErasing = true; vectorBegin(l); vectorEraseAt(p.x, p.y); selectedStroke = null; return true
@@ -1288,6 +1331,34 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         toast = "Copied — paste into any artwork"
     }
 
+    /** Saves the selected pixels of the active layer (or, with no selection, the whole visible canvas) into the Image Bank. */
+    fun saveToBank() {
+        val d = doc ?: return; val l = d.active
+        val bmp = if (selection.active) {
+            if (!l.isRaster) { toast = "Pick a paint layer to save the selection from"; return }
+            runCatching { Ops.lift(l, selection, d) }.getOrNull()?.bitmap ?: run { toast = "The selection is empty on this layer"; return }
+        } else runCatching { compositor.renderPreview(2048) }.getOrNull() ?: return
+        val source = "From “${d.name}”"
+        viewModelScope.launch {
+            busy = "Adding to Image Bank…"
+            val r = runCatching { com.silpa.ml.Bank.get(getApplication()).import(bmp, source) }.getOrNull()
+            busy = null
+            toast = when (r) {
+                is com.silpa.ml.ImportResult.Added -> "Saved to Image Bank · ${r.items.first().category}"
+                is com.silpa.ml.ImportResult.Duplicate -> "Already in your Image Bank"
+                is com.silpa.ml.ImportResult.Failed -> "Couldn't add it: ${r.reason}"
+                null -> "Couldn't add it to the Image Bank"
+            }
+        }
+    }
+
+    /** Adds an image's main colours as a palette (e.g. from an Image Bank reference). */
+    fun paletteFromImage(bmp: Bitmap, name: String) = viewModelScope.launch {
+        val small = withContext(Dispatchers.Default) { val s = minOf(1f, 256f / maxOf(bmp.width, bmp.height)); if (s < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * s).toInt().coerceAtLeast(1), (bmp.height * s).toInt().coerceAtLeast(1), true) else bmp }
+        val cols = withContext(Dispatchers.Default) { kmeansPalette(small, 10) }
+        customPalettes += name to cols; savePalettes(); toast = "Added palette “$name” to Colour → Palettes"
+    }
+
     fun paste() {
         val d = doc ?: return
         val b = StudioClipboard.bitmap ?: run { toast = "Clipboard is empty"; return }
@@ -1531,7 +1602,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         PNG("PNG", "png", "image/png"), JPG("JPEG", "jpg", "image/jpeg"), WEBP("WebP", "webp", "image/webp"),
         PSD("Photoshop PSD", "psd", "image/vnd.adobe.photoshop"), PDF("PDF", "pdf", "application/pdf"),
         SILPA("Silpa project", "silpa", "application/zip"), GIF("Animated GIF", "gif", "image/gif"),
-        MP4("Animation MP4", "mp4", "video/mp4"), TIMELAPSE("Timelapse MP4", "mp4", "video/mp4"),
+        MP4("Animation MP4", "mp4", "video/mp4"), PNG_SEQUENCE("PNG sequence (ZIP)", "zip", "application/zip"),
+        TIMELAPSE("Timelapse MP4", "mp4", "video/mp4"),
     }
 
     fun exportName(f: Format) = (doc?.name ?: "Silpa").replace(Regex("[^A-Za-z0-9 _-]"), "").ifBlank { "Silpa" } + (if (f == Format.TIMELAPSE) " timelapse" else "") + "." + f.ext
@@ -1554,7 +1626,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val ctx = getApplication<Application>()
         val prepared = runCatching {
             val flat = if (f in listOf(Format.PNG, Format.JPG, Format.WEBP, Format.PDF, Format.PSD)) compositor.renderFull(paper = f != Format.PNG || d.paperVisible) else null
-            val frames = if (f == Format.GIF || f == Format.MP4) renderFrames(d, if (f == Format.GIF) 720 else 1280) else null
+            val frames = when (f) {
+                Format.GIF -> renderFrames(d, 720)
+                Format.MP4 -> renderFrames(d, 1280)
+                Format.PNG_SEQUENCE -> renderFrames(d, minOf(maxOf(d.width, d.height), 2048))
+                else -> null
+            }
             flat to frames
         }.getOrElse { toast = if (it is OutOfMemoryError) tooBig else "Export failed: ${it.message}"; return }
         val flat = prepared.first; val frames = prepared.second
@@ -1572,6 +1649,15 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                         Format.GIF -> open().use { o ->
                             val fr = frames!!
                             GifEncoder(o, fr[0].width, fr[0].height, 1000 / d.animation.fps, d.animation.loop).apply { buildPalette(fr); fr.forEach { addFrame(it) }; finish() }
+                        }
+                        Format.PNG_SEQUENCE -> open().use { o ->
+                            java.util.zip.ZipOutputStream(o).use { zip ->
+                                zip.setLevel(java.util.zip.Deflater.NO_COMPRESSION) // PNGs are already compressed
+                                frames!!.forEachIndexed { i, fr ->
+                                    zip.putNextEntry(java.util.zip.ZipEntry("frame_%04d.png".format(i + 1)))
+                                    fr.compress(Bitmap.CompressFormat.PNG, 100, zip); zip.closeEntry()
+                                }
+                            }
                         }
                         Format.MP4, Format.TIMELAPSE -> {
                             val tmp = File(ctx.cacheDir, "export.mp4")

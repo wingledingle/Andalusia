@@ -88,7 +88,7 @@ class ProjectStore(private val root: File) {
         val book = JSONObject(File(dir(id), "project.json").readText()).optString("book").ifBlank { null }
         val pages = book?.let { b -> bookPages(b).map { it.id } } ?: emptyList()
         val i = pages.indexOf(id)
-        delete(id)
+        if (!moveToTrash(id)) delete(id)
         val rest = pages - id
         if (book != null) renumber(book, rest)
         return rest.getOrNull((i - 1).coerceAtLeast(0))
@@ -206,6 +206,59 @@ class ProjectStore(private val root: File) {
     }
 
     fun delete(id: String) = dir(id).deleteRecursively()
+
+    // ---------------- Trash ----------------
+    // Deleted projects move to a sibling folder and stay restorable for [TRASH_DAYS] days.
+
+    private val trashRoot = File(root.parentFile, root.name + "_trash")
+    private fun trashDir(id: String) = File(trashRoot, id)
+
+    /** Moves a project to the trash. Returns false if it could not be moved. */
+    fun moveToTrash(id: String): Boolean {
+        val src = dir(id); if (!src.isDirectory) return false
+        trashRoot.mkdirs()
+        val dst = trashDir(id); if (dst.exists()) dst.deleteRecursively()
+        val ok = src.renameTo(dst) || (src.copyRecursively(dst, overwrite = true) && src.deleteRecursively())
+        if (ok) File(dst, ".trashed").writeText(System.currentTimeMillis().toString())
+        return ok
+    }
+
+    fun trashBook(book: String) = bookPages(book).forEach { moveToTrash(it.id) }
+
+    /** Trashed projects, newest first; [ProjectInfo.modified] is the time it was deleted. Purges expired ones. */
+    fun trash(): List<ProjectInfo> {
+        val cutoff = System.currentTimeMillis() - TRASH_DAYS * 86_400_000L
+        return (trashRoot.listFiles() ?: emptyArray()).mapNotNull { d ->
+            val at = runCatching { File(d, ".trashed").readText().trim().toLong() }.getOrElse { d.lastModified() }
+            if (at < cutoff) { d.deleteRecursively(); return@mapNotNull null }
+            runCatching {
+                val j = JSONObject(File(d, "project.json").readText())
+                ProjectInfo(d.name, j.getString("name"), j.getInt("width"), j.getInt("height"), at, j.getJSONArray("layers").length(), File(d, "thumb.webp"),
+                    j.optJSONObject("animation")?.optBoolean("enabled") ?: false, j.optString("book").ifBlank { null }, j.optString("bookName"), j.optInt("page"))
+            }.getOrNull()
+        }.sortedByDescending { it.modified }
+    }
+
+    /** Puts a trashed project back. A book page goes to the end of its book if the book still exists. */
+    fun restore(id: String): Boolean {
+        val src = trashDir(id); if (!src.isDirectory) return false
+        val dst = dir(id)
+        val ok = src.renameTo(dst) || (src.copyRecursively(dst, overwrite = true) && src.deleteRecursively())
+        if (!ok) return false
+        File(dst, ".trashed").delete()
+        val book = runCatching { JSONObject(File(dst, "project.json").readText()).optString("book").ifBlank { null } }.getOrNull()
+        if (book != null) {
+            val others = bookPages(book).filter { it.id != id }
+            editMeta(id) { it.put("page", (others.maxOfOrNull { p -> p.page } ?: -1) + 1) }
+            renumber(book, bookPages(book).map { it.id })
+        }
+        return true
+    }
+
+    fun deleteForever(id: String) = trashDir(id).deleteRecursively()
+    fun emptyTrash() = trashRoot.deleteRecursively()
+
+    companion object { const val TRASH_DAYS = 30 }
 
     fun rename(id: String, name: String) {
         val f = File(dir(id), "project.json"); val j = JSONObject(f.readText()); j.put("name", name); f.writeText(j.toString())

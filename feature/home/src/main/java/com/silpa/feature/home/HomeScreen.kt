@@ -1,5 +1,11 @@
 package com.silpa.feature.home
 
+import androidx.compose.foundation.layout.heightIn
+import compose.icons.tablericons.ArrowBackUp
+import compose.icons.tablericons.TrashOff
+import compose.icons.tablericons.Trash
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarDuration
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
@@ -43,6 +49,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
@@ -126,6 +133,8 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
     var menuFor by remember { mutableStateOf<ProjectInfo?>(null) }
     var renameFor by remember { mutableStateOf<ProjectInfo?>(null) }
     var deleteFor by remember { mutableStateOf<ProjectInfo?>(null) }
+    var showTrash by rememberSaveable { mutableStateOf(false) }
+    val trashCount by produceState(0, refresh) { value = withContext(Dispatchers.IO) { store.trash().map { it.book ?: it.id }.distinct().size } }
     var working by remember { mutableStateOf<String?>(null) }
     val pro by remember { ProManager.get(ctx).isPro }.collectAsState()
     val metrics = ctx.resources.displayMetrics
@@ -246,7 +255,12 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
                 val entries = (projects.filter { it.book == null }.map { it to 0 } +
                     projects.filter { it.book != null }.groupBy { it.book }.values.map { pg -> pg.minBy { it.page }.copy(modified = pg.maxOf { it.modified }) to pg.size })
                     .sortedByDescending { it.first.modified }
-                item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle(if (entries.isEmpty()) "Your gallery" else "Your gallery · ${entries.size}") }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { SectionTitle(if (entries.isEmpty()) "Your gallery" else "Your gallery · ${entries.size}") }
+                        if (trashCount > 0) TextButton({ showTrash = true }) { Icon(TablerIcons.Trash, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Trash · $trashCount") }
+                    }
+                }
                 if (entries.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyGallery() }
                 items(entries, key = { it.first.id }) { (p, pages) ->
                     Box {
@@ -290,11 +304,17 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
             dismissButton = { TextButton({ renameFor = null }) { Text("Cancel") } })
     }
     deleteFor?.let { p ->
-        AlertDialog({ deleteFor = null }, title = { Text(if (p.book != null) "Delete the book “${p.bookName}” and all its pages?" else "Delete “${p.name}”?") },
-            text = { Text("This can't be undone. Export a copy first if you might want it back.") },
-            confirmButton = { TextButton({ scope.launch { withContext(Dispatchers.IO) { p.book?.let { store.deleteBook(it) } ?: store.delete(p.id) }; refresh++ }; deleteFor = null }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton({ deleteFor = null }) { Text("Cancel") } })
+        // Deleting moves to the trash (restorable for 30 days), with an instant Undo.
+        LaunchedEffect(p) { deleteFor = null; scope.launch {
+            val ids = withContext(Dispatchers.IO) { val ids = p.book?.let { b -> store.bookPages(b).map { it.id } } ?: listOf(p.id); ids.filter { store.moveToTrash(it) } }
+            refresh++
+            val what = if (p.book != null) "“${p.bookName}”" else "“${p.name}”"
+            if (snack.showSnackbar("Moved $what to Trash", "Undo", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+                withContext(Dispatchers.IO) { ids.forEach { store.restore(it) } }; refresh++
+            }
+        } }
     }
+    if (showTrash) TrashDialog(store, onChanged = { refresh++ }) { showTrash = false }
 }
 
 @Composable
@@ -424,4 +444,51 @@ private fun CustomCanvasDialog(onDismiss: () -> Unit, onCreate: (Int, Int) -> Un
         }
     }, confirmButton = { TextButton({ onCreate(wi!!, hi!!) }, enabled = valid(wi) && valid(hi)) { Text("Create") } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+}
+
+
+/** Trash: projects deleted in the last 30 days. Books show once, with all their pages. */
+@Composable
+private fun TrashDialog(store: ProjectStore, onChanged: () -> Unit, dismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var version by remember { mutableIntStateOf(0) }
+    val items by produceState(emptyList<ProjectInfo>(), version) { value = withContext(Dispatchers.IO) { store.trash() } }
+    val groups = items.groupBy { it.book ?: it.id }.values.toList()
+    var confirmEmpty by remember { mutableStateOf(false) }
+    fun act(f: () -> Unit) = scope.launch { withContext(Dispatchers.IO) { f() }; version++; onChanged() }
+    AlertDialog(dismiss, title = { Text("Trash") },
+        text = {
+            Column {
+                Text("Deleted artworks stay here for ${ProjectStore.TRASH_DAYS} days, then are removed for good.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                if (groups.isEmpty()) Text("The trash is empty.")
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(groups.size) { gi ->
+                        val g = groups[gi]; val first = g.minBy { it.page }
+                        val thumb by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, first.id) {
+                            value = withContext(Dispatchers.IO) { runCatching { android.graphics.BitmapFactory.decodeFile(first.thumb.path)?.asImageBitmap() }.getOrNull() }
+                        }
+                        val days = ((System.currentTimeMillis() - g.maxOf { it.modified }) / 86_400_000L).toInt()
+                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                                thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(if (first.book != null) first.bookName.ifBlank { "Comic book" } else first.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                Text((if (g.size > 1) "${g.size} pages · " else "") + if (days == 0) "Deleted today" else "Deleted $days day${if (days == 1) "" else "s"} ago",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton({ act { g.forEach { store.restore(it.id) } } }) { Icon(TablerIcons.ArrowBackUp, "Restore") }
+                            IconButton({ act { g.forEach { store.deleteForever(it.id) } } }) { Icon(TablerIcons.TrashOff, "Delete forever", tint = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(dismiss) { Text("Done") } },
+        dismissButton = { if (groups.isNotEmpty()) TextButton({ confirmEmpty = true }) { Text("Empty trash", color = MaterialTheme.colorScheme.error) } })
+    if (confirmEmpty) AlertDialog({ confirmEmpty = false }, title = { Text("Empty the trash?") }, text = { Text("Everything in the trash is deleted for good. This can't be undone.") },
+        confirmButton = { TextButton({ confirmEmpty = false; act { store.emptyTrash() } }) { Text("Empty trash", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton({ confirmEmpty = false }) { Text("Cancel") } })
 }

@@ -24,7 +24,8 @@ import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.random.Random
 
-data class StrokePoint(val x: Float, val y: Float, val pressure: Float = 1f, val tilt: Float = 0f, val time: Long = 0L)
+/** [orientation]: the pen's barrel direction in canvas degrees (0 = pointing up), NaN when unknown (fingers, mice). */
+data class StrokePoint(val x: Float, val y: Float, val pressure: Float = 1f, val tilt: Float = 0f, val time: Long = 0L, val orientation: Float = Float.NaN)
 
 enum class SymmetryKind { None, Vertical, Horizontal, Quadrant, Radial, Kaleidoscope }
 
@@ -131,6 +132,7 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
     }
 
     private var lastTilt = 0f
+    private var lastOrient = Float.NaN
     private var symmetryOn = false
 
     /**
@@ -184,7 +186,7 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
         }
         val k = 1f - smoothing.coerceIn(0f, 0.95f) * 0.9f
         val nx = fx + (tx - fx) * k; val ny = fy + (ty - fy) * k
-        lastTilt = p.tilt
+        lastTilt = p.tilt; lastOrient = p.orientation
         if (lazyRadius > 0f && started && hypot(nx - fx, ny - fy) < 0.05f) return
         fx = nx; fy = ny
         points += StrokePoint(fx, fy, p.pressure, p.tilt, p.time)
@@ -234,7 +236,11 @@ class StrokeEngine(private val doc: Document, private val selection: Selection, 
             var a = b.flow * (if (b.opacityPressure) curve(pressure) else 1f)
             if (b.opacityJitter > 0) a *= 1f - b.opacityJitter * rnd.nextFloat()
             if (b.mode == BrushMode.Smudge) a = b.flow * (0.3f + 0.7f * curve(pressure))
-            var ang = b.angle + if (b.followDirection) Math.toDegrees(direction.toDouble()).toFloat() + (if (b.tip == TipShape.Flat || b.tip == TipShape.Rake) 90f else 0f) else 0f
+            var ang = b.angle + when {
+                b.penOrientation && lastOrient.isFinite() -> lastOrient + (if (b.tip == TipShape.Flat || b.tip == TipShape.Rake) 90f else 0f)
+                b.followDirection -> Math.toDegrees(direction.toDouble()).toFloat() + (if (b.tip == TipShape.Flat || b.tip == TipShape.Rake) 90f else 0f)
+                else -> 0f
+            }
             if (b.angleJitter > 0) ang += (rnd.nextFloat() - 0.5f) * 360f * b.angleJitter
             var px = x; var py = y
             if (b.scatter > 0) {
