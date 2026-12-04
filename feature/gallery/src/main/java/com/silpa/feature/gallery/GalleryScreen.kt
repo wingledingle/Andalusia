@@ -1,5 +1,6 @@
 package com.silpa.feature.gallery
 
+import com.silpa.core.design.edgeFade
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -162,7 +163,8 @@ fun GalleryScreen(backend: GalleryBackend, modifier: Modifier = Modifier) {
                             trailingIcon = { if (query.isNotEmpty() || tag != null) IconButton({ query = ""; tag = null }) { Icon(TablerIcons.X, "Clear search") } },
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
                             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { tag = query.trim().removePrefix("#").lowercase().ifBlank { null } }))
-                        Row(Modifier.padding(vertical = Spacing.s).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val feedScroll = rememberScrollState()
+                        Row(Modifier.padding(vertical = Spacing.s).edgeFade(feedScroll).horizontalScroll(feedScroll), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             tag?.let { t -> FilterChip(true, { tag = null; query = "" }, { Text("#$t  ✕") }) }
                             Feed.entries.forEach { f -> FilterChip(tag == null && feed == f, { tag = null; feed = f }, { Text(f.label) }) }
                         }
@@ -189,7 +191,7 @@ fun GalleryScreen(backend: GalleryBackend, modifier: Modifier = Modifier) {
                 }
             }
         }
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) { SnackbarHost(snack); BannerAd() }
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) { com.silpa.core.design.SilpaSnackbarHost(snack); BannerAd() }
     }
 
     open?.let { p ->
@@ -239,6 +241,7 @@ fun RulesDialog(onAccept: () -> Unit, onDismiss: () -> Unit) {
                 "Breaking these rules can get your posts removed and your account deleted.",
             ).forEach { Text("•  $it", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 6.dp)) }
             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(age, { age = it }); Text("I'm 13 or older") }
+            Text("Mature posts are separately limited to adults (18+) who turn them on in My gallery.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(agree, { agree = it }); Text("I agree to these rules") }
         }
     }, confirmButton = { TextButton(onAccept, enabled = age && agree) { Text("Continue") } }, dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
@@ -249,7 +252,7 @@ fun ReportDialog(what: String, onReport: (String) -> Unit, onDismiss: () -> Unit
     var reason by remember { mutableStateOf<String?>(null) }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Report $what") }, text = {
         Column { reportReasons.forEach { r ->
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { reason = r }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(role = androidx.compose.ui.semantics.Role.Button) { reason = r }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 androidx.compose.material3.RadioButton(reason == r, { reason = r }); Text(r)
             }
         } }
@@ -352,7 +355,7 @@ private fun PostDetail(backend: GalleryBackend, post: GalleryPost, liked: Boolea
                                 Text(c.body, style = MaterialTheme.typography.bodyMedium)
                             }
                             Box {
-                                IconButton({ cm = true }, Modifier.size(36.dp)) { Icon(TablerIcons.DotsVertical, "Comment options", Modifier.size(18.dp)) }
+                                IconButton({ cm = true }, Modifier.size(48.dp)) { Icon(TablerIcons.DotsVertical, "Comment options", Modifier.size(18.dp)) }
                                 DropdownMenu(cm, { cm = false }) {
                                     DropdownMenuItem({ Text("Report comment") }, { cm = false; reporting = "comment" to c.id })
                                     DropdownMenuItem({ Text("Block ${c.artist}") }, { cm = false; act { backend.block(c.userId); comments.removeAll { it.userId == c.userId } } })
@@ -396,7 +399,7 @@ private fun CollectionPicker(backend: GalleryBackend, post: GalleryPost, onDone:
                 else -> {
                     if (l.isEmpty()) Text("No collections yet. Make one below.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     l.forEach { c ->
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { act { backend.addToCollection(c.id, post.id); onDone("Saved to “${c.name}”") } }.padding(vertical = 10.dp, horizontal = 4.dp),
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Save to ${c.name}") { act { backend.addToCollection(c.id, post.id); onDone("Saved to “${c.name}”") } }.padding(vertical = 10.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Icon(TablerIcons.Bookmark, null, Modifier.size(18.dp)); Spacer(Modifier.width(10.dp))
                             Text(c.name, Modifier.weight(1f)); Text("${c.count}${if (c.isPublic) " · public" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -444,7 +447,7 @@ private fun MyGallery(backend: GalleryBackend, onDismiss: () -> Unit) {
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(name, { name = it.take(40) }, label = { Text("Display name") }, singleLine = true, modifier = Modifier.weight(1f))
-                    TextButton({ act { backend.setDisplayName(name) } }, enabled = name.isNotBlank() && name != me?.displayName) { Text("Save") }
+                    if (name.isNotBlank() && name != me?.displayName) TextButton({ act { backend.setDisplayName(name) } }) { Text("Save") }
                 }
                 Text("Your posts", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
                 if (mine.isEmpty()) Text("You haven't posted yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -463,7 +466,7 @@ private fun MyGallery(backend: GalleryBackend, onDismiss: () -> Unit) {
                 Text("Collections", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
                 if (collections.isEmpty()) Text("Save artworks you love from any post with Save.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 collections.forEach { c ->
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { openCollection = if (openCollection == c.id) null else c.id }.padding(vertical = 6.dp),
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(role = androidx.compose.ui.semantics.Role.Button) { openCollection = if (openCollection == c.id) null else c.id }.padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Icon(TablerIcons.Bookmark, null, Modifier.size(18.dp)); Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {

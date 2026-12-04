@@ -201,7 +201,6 @@ internal fun TextDialog(vm: StudioViewModel, editIndex: Int? = null, dismiss: ()
 private fun AdjustTab(vm: StudioViewModel) {
     var open by remember { mutableStateOf<FilterKind?>(null) }
     Text("Applies to “${vm.doc?.active?.name}”${if (vm.selection.active) " inside the selection" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    ActionRow("Clone stamp", "Tap where to copy from, then paint to copy it somewhere else") { vm.selectTool(Tool.Clone); vm.pickingCloneSource = true; vm.panel = Panel.None }
     Text("For changes you can edit later, use Layers → + → Adjustment layer.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
     FilterKind.entries.sortedBy { if (it == FilterKind.RadialBlur) FilterKind.MotionBlur.ordinal + 0.5 else it.ordinal.toDouble() }.forEach { k -> ActionRow(k.label) { open = k } }
     open?.let { FilterDialog(vm, it) { open = null } }
@@ -271,7 +270,7 @@ private fun GuidesTab(vm: StudioViewModel) {
         Row(verticalAlignment = Alignment.CenterVertically) { Text("Isometric", Modifier.weight(1f)); Switch(g.isometric, { vm.guides = g.copy(isometric = it) }) }
     }
     Header("Perspective")
-    Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf(0 to "Off", 1 to "1-point", 2 to "2-point", 3 to "3-point", CURVED_PERSPECTIVE to "Curved").forEach { (n, l) -> FilterChip(g.perspective == n, { vm.setPerspective(n) }, { Text(l) }) } }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf(0 to "Off", 1 to "1-point", 2 to "2-point", 3 to "3-point", CURVED_PERSPECTIVE to "Curved").forEach { (n, l) -> FilterChip(g.perspective == n, { vm.setPerspective(n) }, { Text(l) }) } }
     if (g.perspective == CURVED_PERSPECTIVE) Text("Fisheye guides: drag the two horizon points to set the horizon and how strong the curve is.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (g.perspective > 0) Row(verticalAlignment = Alignment.CenterVertically) { Text("Move vanishing points", Modifier.weight(1f)); Switch(g.editing, { vm.guides = g.copy(editing = it) }) }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -316,7 +315,7 @@ private fun CanvasTab(vm: StudioViewModel, canvasView: CanvasView?) {
     Header("Artwork")
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.weight(1f))
-        TextButton({ vm.renameArtwork(name) }, enabled = name.isNotBlank() && name != d.name) { Text("Rename") }
+        if (name.isNotBlank() && name != d.name) TextButton({ vm.renameArtwork(name) }) { Text("Rename") }
     }
     Text("${d.width} × ${d.height} px · ${d.layers.size} layers", style = MaterialTheme.typography.bodyMedium)
     Header("Canvas size")
@@ -391,7 +390,7 @@ private fun ShareTab(vm: StudioViewModel, share: (java.io.File, String) -> Unit)
         val needsAnim = f == StudioViewModel.Format.GIF || f == StudioViewModel.Format.MP4 || f == StudioViewModel.Format.PNG_SEQUENCE
         if (needsAnim && vm.doc?.animation?.enabled != true) return@forEach
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { pending = f; save.launch(vm.exportName(f)) }.padding(vertical = 12.dp, horizontal = 8.dp)) {
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Save ${f.label}") { pending = f; save.launch(vm.exportName(f)) }.padding(vertical = 12.dp, horizontal = 8.dp)) {
                 Text(f.label, style = MaterialTheme.typography.bodyLarge)
                 Text("Save .${f.ext} to your device", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -421,7 +420,7 @@ private fun PrefsTab(vm: StudioViewModel) {
     androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         (Workspace.builtIns + vm.savedWorkspaces).forEach { w ->
             androidx.compose.material3.InputChip(selected = vm.docked == w.docked && vm.leftHanded == w.leftHanded, onClick = { vm.applyWorkspace(w) }, label = { Text(w.name) },
-                trailingIcon = if (w.builtIn) null else ({ Text("✕", Modifier.clickable { vm.deleteWorkspace(w) }.padding(2.dp).semantics { contentDescription = "Delete ${w.name}" }) }))
+                trailingIcon = if (w.builtIn) null else ({ Text("✕", Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Delete ${w.name}") { vm.deleteWorkspace(w) }.padding(6.dp).semantics { contentDescription = "Delete ${w.name}" }) }))
         }
     }
     var wsName by remember { mutableStateOf("") }
@@ -433,7 +432,7 @@ private fun PrefsTab(vm: StudioViewModel) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         com.silpa.core.design.ThemeChoice.entries.forEach { t -> FilterChip(com.silpa.core.design.SilpaSettings.theme == t, { com.silpa.core.design.SilpaSettings.chooseTheme(t) }, { Text(t.label) }) }
     }
-    Text("The studio stays dark so colours aren't skewed; menus, home and galleries follow this.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("The studio and its panels always stay dark, so your colours look the same in every theme. Home, Image Bank and Gallery follow this setting.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Header("Gestures")
     Text("Two-finger tap: undo · Three-finger tap: redo · Four-finger tap: full screen · Pinch: zoom & rotate · Touch and hold: eyedropper · Hold at the end of a stroke: snap to a clean shape",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -533,7 +532,7 @@ fun ReferenceWindow(vm: StudioViewModel, bmp: Bitmap) {
             Column {
                 Row(Modifier.fillMaxWidth().pointerDrag { dx, dy -> offset = IntOffset(offset.x + dx.roundToInt(), offset.y + dy.roundToInt()) }.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Reference", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                    IconButton({ vm.referenceImage = null }, Modifier.size(40.dp)) { Icon(TablerIcons.X, "Close reference") }
+                    IconButton({ vm.referenceImage = null }, Modifier.size(48.dp)) { Icon(TablerIcons.X, "Close reference") }
                 }
                 Box(Modifier.fillMaxWidth().aspectRatio(ratio).background(Color.White)) {
                     Image(img, "Reference image", Modifier.fillMaxSize().pointerTapPick { fx, fy ->
@@ -569,7 +568,7 @@ fun Timeline(vm: StudioViewModel) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.size(56.dp, 44.dp).clip(RoundedCornerShape(8.dp)).background(Color.White)
                             .border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color(0x33000000), RoundedCornerShape(8.dp))
-                            .clickable { vm.selectLayer(i) }) { Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Go to frame ${i + 1}") { vm.selectLayer(i) }) { Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                         Text("${n + 1}", style = MaterialTheme.typography.labelSmall)
                     }
                 }

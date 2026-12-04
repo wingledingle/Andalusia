@@ -1,5 +1,6 @@
 package com.silpa.feature.home
 
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.heightIn
 import compose.icons.tablericons.ArrowBackUp
 import compose.icons.tablericons.TrashOff
@@ -119,7 +120,7 @@ data class CanvasPreset(val name: String, val width: Int, val height: Int)
 
 const val MAX_CANVAS_PX = 16384
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
@@ -207,6 +208,7 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
     Box(modifier.fillMaxSize().background(com.silpa.core.design.screenBackground())) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= 600.dp
+            val shortScreen = maxHeight < 480.dp
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(if (wide) 200.dp else 150.dp),
                 contentPadding = PaddingValues(start = Spacing.l, end = Spacing.l, bottom = 96.dp),
@@ -228,7 +230,7 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
                         }
                     }
                 }
-                item(span = { GridItemSpan(maxLineSpan) }) { Hero(wide) { create(3000, 3000, "Untitled") } }
+                item(span = { GridItemSpan(maxLineSpan) }) { Hero(wide, shortScreen) { create(3000, 3000, "Untitled") } }
                 item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("New canvas") }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(Spacing.m), contentPadding = PaddingValues(vertical = 8.dp)) {
@@ -242,12 +244,12 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
                     }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s), modifier = Modifier.padding(vertical = 4.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.s), verticalArrangement = Arrangement.spacedBy(Spacing.s), modifier = Modifier.padding(vertical = 4.dp)) {
                         SkeuoPill(Modifier.combinedClickable(onClick = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })) {
-                            Row(verticalAlignment = Alignment.CenterVertically) { Icon(TablerIcons.Photo, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("From photo") }
+                            Row(verticalAlignment = Alignment.CenterVertically) { Icon(TablerIcons.Photo, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("From photo", maxLines = 1, softWrap = false) }
                         }
                         SkeuoPill(Modifier.combinedClickable(onClick = { openFile.launch(arrayOf("*/*")) })) {
-                            Row(verticalAlignment = Alignment.CenterVertically) { Icon(TablerIcons.FileImport, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Import PSD / .silpa") }
+                            Row(verticalAlignment = Alignment.CenterVertically) { Icon(TablerIcons.FileImport, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Import PSD / .silpa", maxLines = 1, softWrap = false) }
                         }
                     }
                 }
@@ -287,7 +289,7 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
             }
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-            SnackbarHost(snack)
+            com.silpa.core.design.SilpaSnackbarHost(snack)
             BannerAd()
         }
         working?.let {
@@ -321,7 +323,10 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
 private fun SectionTitle(t: String) = Text(t, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = Spacing.l, bottom = 2.dp))
 
 @Composable
-private fun Hero(wide: Boolean, onStart: () -> Unit) {
+private fun Hero(wide: Boolean, shortScreen: Boolean, onStart: () -> Unit) {
+    // Grows with the user's text size so nothing is clipped; stays low on landscape phones so New canvas is visible.
+    val fs = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 2f)
+    val heroH = when { shortScreen -> 150.dp; wide -> 280.dp; else -> 210.dp * (1f + (fs - 1f) * 0.9f) }
     val pager = rememberPagerState { HeroArt.size }
     // Auto-advance, but never while the user is touching or swiping the carousel.
     val dragged by pager.interactionSource.collectIsDraggedAsState()
@@ -334,15 +339,17 @@ private fun Hero(wide: Boolean, onStart: () -> Unit) {
     Column {
         HorizontalPager(pager, pageSpacing = 12.dp) { page ->
             val art = HeroArt[page]
-            Box(Modifier.fillMaxWidth().height(if (wide) 280.dp else 210.dp).shadow(12.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp))
+            Box(Modifier.fillMaxWidth().height(heroH).shadow(12.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp))
                 .background(Brush.linearGradient(listOf(tints[page % tints.size], Color(0xFF121316))))) {
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(start = 22.dp, end = 8.dp)) {
-                        Text(lines[page % lines.size], style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White)
-                        Spacer(Modifier.height(6.dp))
-                        Text("Pro brushes, layers, comics & animation.", style = MaterialTheme.typography.bodyMedium, color = Color(0xCCFFFFFF))
-                        Spacer(Modifier.height(14.dp))
-                        com.silpa.core.design.SilpaButton(text = "Start drawing", onClick = onStart, palette = SilpaSkeuo.Cobalt)
+                        Text(lines[page % lines.size], style = if (shortScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2)
+                        if (!shortScreen) {
+                            Spacer(Modifier.height(6.dp))
+                            Text("Pro brushes, layers, comics & animation.", style = MaterialTheme.typography.bodyMedium, color = Color(0xCCFFFFFF), maxLines = 3)
+                        }
+                        Spacer(Modifier.height(if (shortScreen) 8.dp else 14.dp))
+                        com.silpa.core.design.SilpaButton(text = if (wide) "Start drawing" else "Draw", onClick = onStart, palette = SilpaSkeuo.Cobalt)
                     }
                     // Art sits on a white "print" card so every illustration reads cleanly on the gradient.
                     Box(Modifier.fillMaxHeight().aspectRatio(0.85f).padding(14.dp).shadow(10.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)).background(Color.White)) {
@@ -353,7 +360,7 @@ private fun Hero(wide: Boolean, onStart: () -> Unit) {
         }
         Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.Center) {
             repeat(HeroArt.size) { i ->
-                Box(Modifier.padding(3.dp).size(if (i == pager.currentPage) 18.dp else 6.dp, 6.dp).clip(CircleShape).background(if (i == pager.currentPage) Color(0xFF4CB4E6) else Color(0x55FFFFFF)))
+                Box(Modifier.padding(3.dp).size(if (i == pager.currentPage) 18.dp else 6.dp, 6.dp).clip(CircleShape).background(if (i == pager.currentPage) Color(0xFF4CB4E6) else MaterialTheme.colorScheme.outlineVariant))
             }
         }
     }
@@ -362,8 +369,9 @@ private fun Hero(wide: Boolean, onStart: () -> Unit) {
 /** Skeuomorphic sheet of paper showing the canvas proportions. */
 @Composable
 private fun PaperSheet(title: String, subtitle: String, aspect: Float, highlighted: Boolean = false, onClick: () -> Unit) {
-    Column(Modifier.width(112.dp).clip(RoundedCornerShape(16.dp)).combinedClickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(112.dp, 120.dp), contentAlignment = Alignment.Center) {
+    val fs = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
+    Column(Modifier.width(112.dp * fs).clip(RoundedCornerShape(16.dp)).combinedClickable(onClick = onClick, role = androidx.compose.ui.semantics.Role.Button), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(112.dp * fs, 120.dp), contentAlignment = Alignment.Center) {
             val a = aspect.coerceIn(0.35f, 2.2f)
             SkeuoSurface(
                 modifier = Modifier.then(if (a >= 1f) Modifier.width(96.dp) else Modifier.height(104.dp)).aspectRatio(a),

@@ -326,7 +326,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
             val path = android.graphics.Path()
             listOf(pts[0] to pts[1], pts[2] to pts[3]).forEachIndexed { k, (p, q) ->
                 line.color = if (k == 0) 0x80F28B6B.toInt() else 0x804CB4E6.toInt()
-                for (arc in com.silpa.engine.Curvilinear.family(p, q, 9)) {
+                for (arc in com.silpa.engine.Curvilinear.family(p, q, 6)) {
                     path.reset()
                     if (!arc[2].isFinite()) { path.moveTo(p[0], p[1]); path.lineTo(q[0], q[1]) }
                     else path.arcTo(arc[0] - arc[2], arc[1] - arc[2], arc[0] + arc[2], arc[1] + arc[2], arc[3], arc[4], true)

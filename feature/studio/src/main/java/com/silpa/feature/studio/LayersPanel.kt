@@ -1,5 +1,6 @@
 package com.silpa.feature.studio
 
+import com.silpa.core.design.edgeFade
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -130,7 +131,7 @@ fun LayersPanel(vm: StudioViewModel, close: () -> Unit) {
                         .onSizeChanged { if (!dragging) rowH = it.height.toFloat() + 6 * density }
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .clickable { if (active) expanded = if (expanded == l.id) null else l.id else { vm.selectLayer(i); vm.editingMask = false } },
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Select ${l.name}") { if (active) expanded = if (expanded == l.id) null else l.id else { vm.selectLayer(i); vm.editingMask = false } },
                 ) {
                     Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(TablerIcons.GripVertical, "Drag to reorder ${l.name}", Modifier.size(26.dp).pointerInput(l.id, i) {
@@ -239,7 +240,8 @@ private fun LayerOptions(vm: StudioViewModel, i: Int, l: Layer, onRename: () -> 
         if (l.isAdjustment) l.adjust?.let { spec -> AdjustEditor(vm, i, spec) }
         if (!l.isAdjustment) {
             Text("Blend mode", style = MaterialTheme.typography.labelMedium)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val rowScroll = rememberScrollState()
+            Row(Modifier.edgeFade(rowScroll).horizontalScroll(rowScroll), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SilpaBlend.entries.forEach { m -> FilterChip(l.blend == m, { vm.setLayerProps(i, l.props.copy(blend = m)) }, { Text(m.label) }) }
             }
         }

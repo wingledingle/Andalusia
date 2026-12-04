@@ -95,6 +95,7 @@ import compose.icons.tablericons.Edit
 import compose.icons.tablericons.Eye
 import compose.icons.tablericons.EyeOff
 import compose.icons.tablericons.FileImport
+import compose.icons.tablericons.DotsVertical
 import compose.icons.tablericons.FileExport
 import compose.icons.tablericons.Lock
 import compose.icons.tablericons.Photo
@@ -154,9 +155,19 @@ fun BrushesPanel(vm: StudioViewModel, close: () -> Unit) {
     val abr = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importBrushes) }
     val pack = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { it?.let(vm::exportBrushPack) }
     PanelSurface("Brush library", close, actions = {
-        IconButton({ abr.launch(arrayOf("*/*")) }) { Icon(TablerIcons.FileImport, "Import brushes (.silpabrushes or Photoshop .abr)") }
-        if (vm.customBrushes.isNotEmpty()) IconButton({ pack.launch("My Brushes.${com.silpa.engine.BrushPack.EXT}") }) { Icon(TablerIcons.FileExport, "Export My Brushes as a brush pack") }
         IconButton({ vm.panel = Panel.BrushStudio }) { Icon(TablerIcons.Edit, "Edit brush") }
+        var more by remember { mutableStateOf(false) }
+        Box {
+            IconButton({ more = true }) { Icon(TablerIcons.DotsVertical, "More brush options") }
+            androidx.compose.material3.DropdownMenu(more, { more = false }) {
+                androidx.compose.material3.DropdownMenuItem({ Text("Import brushes…") }, { more = false; abr.launch(arrayOf("*/*")) },
+                    leadingIcon = { Icon(TablerIcons.FileImport, null) })
+                androidx.compose.material3.DropdownMenuItem({ Text("Export My Brushes…") }, { more = false; pack.launch("My Brushes.${com.silpa.engine.BrushPack.EXT}") },
+                    leadingIcon = { Icon(TablerIcons.FileExport, null) }, enabled = vm.customBrushes.isNotEmpty())
+                Text("Imports Silpa brush packs and Photoshop .abr brushes", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).then(Modifier.width(240.dp)))
+            }
+        }
     }) {
         Row(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.width(128.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLow), contentPadding = PaddingValues(vertical = 6.dp)) {
@@ -166,7 +177,7 @@ fun BrushesPanel(vm: StudioViewModel, close: () -> Unit) {
                         s, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelLarge, color = if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp).clip(RoundedCornerShape(12.dp))
-                            .background(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent).clickable { set = s }.padding(horizontal = 12.dp, vertical = 12.dp),
+                            .background(if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent).clickable(role = androidx.compose.ui.semantics.Role.Tab, onClickLabel = "Show $s brushes") { set = s }.padding(horizontal = 12.dp, vertical = 12.dp),
                     )
                 }
             }
@@ -178,7 +189,7 @@ fun BrushesPanel(vm: StudioViewModel, close: () -> Unit) {
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                             .background(if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceContainerHigh)
                             .border(if (active) 2.dp else 0.dp, if (active) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(16.dp))
-                            .clickable { vm.useBrushForCurrentTool(b) }.padding(10.dp),
+                            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Use ${b.name}") { vm.useBrushForCurrentTool(b) }.padding(10.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(b.name, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))

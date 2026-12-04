@@ -1,5 +1,6 @@
 package com.silpa.feature.bank
 
+import com.silpa.core.design.edgeFade
 import androidx.compose.material3.IconButton
 import compose.icons.tablericons.Camera
 import android.graphics.Bitmap
@@ -184,13 +185,11 @@ fun BankScreen(modifier: Modifier = Modifier, incoming: List<Uri> = emptyList(),
             item(span = StaggeredGridItemSpan.FullLine) {
                 Column(Modifier.statusBarsPadding().padding(top = Spacing.m)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Image Bank", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                            Text("${items.size} references · sorted automatically on your device", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        Text("Image Bank", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1)
                         IconButton(::takePhoto, Modifier.size(48.dp)) { Icon(TablerIcons.Camera, "Take a photo for the bank") }
-                        com.silpa.core.design.SilpaButton(text = "Add images", onClick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, palette = SilpaSkeuo.Cobalt)
+                        com.silpa.core.design.SilpaButton(text = "Add", onClick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, palette = SilpaSkeuo.Cobalt)
                     }
+                    Text("${items.size} reference${if (items.size == 1) "" else "s"} · sorted automatically on your device", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (busy > 0 || seeding) {
                         Spacer(Modifier.height(8.dp))
                         Text(if (seeding) "Organizing the starter pack…" else "Sorting $busy image${if (busy == 1) "" else "s"}…", style = MaterialTheme.typography.labelMedium)
@@ -199,23 +198,27 @@ fun BankScreen(modifier: Modifier = Modifier, incoming: List<Uri> = emptyList(),
                     Spacer(Modifier.height(Spacing.m))
                     OutlinedTextField(query, { query = it; similarTo = null }, Modifier.fillMaxWidth(), placeholder = { Text("Search eyes, houses, blue…", maxLines = 1) },
                         leadingIcon = { Icon(TablerIcons.Search, null) }, singleLine = true, shape = RoundedCornerShape(28.dp))
-                    LazyRow(contentPadding = PaddingValues(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val dotsState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    LazyRow(Modifier.edgeFade(dotsState), dotsState, contentPadding = PaddingValues(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(colorDots) { (name, c) ->
                             val sel = color == name
                             Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClickLabel = "Filter by $name") { color = if (sel) null else name; similarTo = null }
                                 .semantics { contentDescription = "$name${if (sel) ", selected" else ""}" }, contentAlignment = Alignment.Center) {
-                                Box(Modifier.size(30.dp).clip(CircleShape).background(Color(c)).border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color(0x55FFFFFF), CircleShape))
+                                Box(Modifier.size(30.dp).clip(CircleShape).background(Color(c)).border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, CircleShape))
                             }
                         }
                     }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item { FilterChip(category == null, { category = null; similarTo = null }, { Text("All ${items.size}") }) }
-                        items(BankCategories) { c -> FilterChip(category == c, { category = if (category == c) null else c; similarTo = null }, { Text("$c ${counts[c] ?: 0}") }) }
+                    val catState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    LazyRow(Modifier.edgeFade(catState), catState, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item { FilterChip(category == null, { category = null; similarTo = null }, { Text(if (items.isEmpty()) "All" else "All ${items.size}") }) }
+                        // Empty categories go last and show no "0" count.
+                        items(BankCategories.sortedBy { (counts[it] ?: 0) == 0 }) { c -> val n = counts[c] ?: 0
+                            FilterChip(category == c, { category = if (category == c) null else c; similarTo = null }, { Text(if (n > 0) "$c $n" else c) }) }
                     }
                     Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(folders, key = { it.id }) { f ->
-                                SkeuoPill(Modifier.clickable { query = f.query; category = f.category; color = f.color; similarTo = null }) {
+                                SkeuoPill(Modifier.clickable(onClickLabel = "Open smart folder ${f.name}") { query = f.query; category = f.category; color = f.color; similarTo = null }) {
                                     Row(verticalAlignment = Alignment.CenterVertically) { Icon(TablerIcons.Star, null, Modifier.size(14.dp)); Spacer(Modifier.width(4.dp)); Text(f.name) }
                                 }
                             }
@@ -233,7 +236,7 @@ fun BankScreen(modifier: Modifier = Modifier, incoming: List<Uri> = emptyList(),
             if (shown.isEmpty() && !seeding) item(span = StaggeredGridItemSpan.FullLine) { EmptyBank(items.isEmpty()) }
             items(shown, key = { it.id }) { item -> BankTile(item) { detail = item } }
         }
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) { SnackbarHost(snack); BannerAd() }
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) { com.silpa.core.design.SilpaSnackbarHost(snack); BannerAd() }
     }
 
     detail?.let { item ->

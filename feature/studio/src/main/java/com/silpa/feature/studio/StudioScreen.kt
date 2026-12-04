@@ -1,5 +1,6 @@
 package com.silpa.feature.studio
 
+import com.silpa.core.design.edgeFade
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -143,6 +144,12 @@ fun Tool.icon() = when (this) {
  */
 @Composable
 fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = viewModel()) {
+    // The studio is always dark (panels included) so colours are judged against the same neutral grey in every theme.
+    com.silpa.core.design.SilpaTheme(darkTheme = true) { StudioContent(projectId, onBack, vm) }
+}
+
+@Composable
+private fun StudioContent(projectId: String, onBack: () -> Unit, vm: StudioViewModel) {
     LaunchedEffect(projectId) { vm.open(projectId) }
     val lifecycle = LocalLifecycleOwner.current
     DisposableEffect(lifecycle) {
@@ -182,7 +189,7 @@ fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = vi
         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share"))
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF2A2B2F))
+    BoxWithConstraints(Modifier.fillMaxSize().background(com.silpa.core.design.StudioChrome.Backdrop)
         .focusRequester(focus).focusable()
         .onPreviewKeyEvent { e -> handleShortcut(vm, canvasView, e) }) {
         val doc = vm.doc
@@ -190,6 +197,10 @@ fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = vi
         val dockW = if (dockable && vm.docked.isNotEmpty() && !vm.fullscreen && doc != null) 340.dp else 0.dp
         val areaW = maxWidth - dockW
         val wide = areaW >= 720.dp || maxWidth >= 840.dp && dockW == 0.dp
+        // Phones in landscape: too short for stacked rails and bottom sheets.
+        val short = !wide && maxHeight < 480.dp
+        val screenH = maxHeight; val screenW = maxWidth
+        val sidePanels = wide || short
         Box(Modifier.fillMaxSize().padding(start = if (vm.leftHanded) dockW else 0.dp, end = if (vm.leftHanded) 0.dp else dockW)) {
         if (doc != null) {
             AndroidView(
@@ -217,13 +228,17 @@ fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = vi
             }
         } else if (doc != null) {
             Box(Modifier.fillMaxSize().safeDrawingPadding().padding(Spacing.s)) {
-                TopRail(vm, wide, onBack = { vm.saveNow(); onBack() }, modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth())
+                TopRail(vm, wide, short, onBack = { vm.saveNow(); onBack() }, modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth())
 
                 val sideAlign = if (vm.leftHanded) Alignment.CenterEnd else Alignment.CenterStart
                 if (wide) {
                     Row(Modifier.align(sideAlign), horizontalArrangement = Arrangement.spacedBy(Spacing.s), verticalAlignment = Alignment.CenterVertically) {
                         if (vm.leftHanded) { SizeOpacity(vm, 200.dp); ToolRail(vm, vertical = true) } else { ToolRail(vm, vertical = true); SizeOpacity(vm, 200.dp) }
                     }
+                } else if (short) {
+                    // Below the top rail, beside the bottom dock: size and opacity side by side, undo/redo live in the top rail.
+                    val len = (screenH - 260.dp).coerceIn(64.dp, 140.dp)
+                    SizeOpacity(vm, len, Modifier.align(if (vm.leftHanded) Alignment.TopEnd else Alignment.TopStart).padding(top = 64.dp), sideBySide = true)
                 } else {
                     SizeOpacity(vm, 104.dp, Modifier.align(sideAlign).padding(bottom = 96.dp))
                 }
@@ -236,11 +251,12 @@ fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = vi
                 }
 
                 val panelMod = if (wide) Modifier.align(if (vm.leftHanded) Alignment.TopStart else Alignment.TopEnd).padding(top = 64.dp).width(380.dp).fillMaxHeight(0.86f)
+                else if (short) Modifier.align(if (vm.leftHanded) Alignment.TopStart else Alignment.TopEnd).width(minOf(360.dp, screenW * 0.58f)).fillMaxHeight()
                 else Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.62f)
                 AnimatedVisibility(
                     visible = vm.panel != Panel.None && vm.panel !in (if (dockW > 0.dp) vm.docked else emptyList()),
-                    enter = if (wide) slideInHorizontally { it / 2 } + fadeIn() else slideInVertically { it } + fadeIn(),
-                    exit = if (wide) slideOutHorizontally { it / 2 } + fadeOut() else slideOutVertically { it } + fadeOut(),
+                    enter = if (sidePanels) slideInHorizontally { it / 2 } + fadeIn() else slideInVertically { it } + fadeIn(),
+                    exit = if (sidePanels) slideOutHorizontally { it / 2 } + fadeOut() else slideOutVertically { it } + fadeOut(),
                     modifier = panelMod,
                 ) {
                     CompositionLocalProvider(LocalDock provides DockCtl(false, if (dockable) ({ vm.dock(vm.panel) }) else null)) {
@@ -283,7 +299,8 @@ fun StudioScreen(projectId: String, onBack: () -> Unit, vm: StudioViewModel = vi
                 }
             }
         }
-        SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 96.dp))
+        // Messages appear under the top rail so they never cover the tool bars they talk about.
+        com.silpa.core.design.SilpaSnackbarHost(snack, Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 64.dp).widthIn(max = 520.dp))
     }
 }
 
@@ -325,12 +342,16 @@ private fun handleShortcut(vm: StudioViewModel, cv: CanvasView?, e: androidx.com
 }
 
 @Composable
-private fun TopRail(vm: StudioViewModel, wide: Boolean, onBack: () -> Unit, modifier: Modifier) {
+private fun TopRail(vm: StudioViewModel, wide: Boolean, short: Boolean, onBack: () -> Unit, modifier: Modifier) = com.silpa.core.design.CappedFontScale {
     Row(modifier, horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
         SkeuoRail {
             SkeuoToolKey(TablerIcons.ArrowLeft, "Back to gallery", false, onBack)
             SkeuoToolKey(TablerIcons.Wand, "Actions", vm.panel == Panel.Actions, { vm.panel = if (vm.panel == Panel.Actions) Panel.None else Panel.Actions })
             if (vm.doc?.book != null) SkeuoToolKey(TablerIcons.Book, "Pages", vm.panel == Panel.Pages, { vm.panel = if (vm.panel == Panel.Pages) Panel.None else Panel.Pages })
+            if (short) {
+                SkeuoToolKey(TablerIcons.ArrowBackUp, "Undo", false, vm::undo, enabled = vm.canUndo || vm.floating != null)
+                SkeuoToolKey(TablerIcons.ArrowForwardUp, "Redo", false, vm::redo, enabled = vm.canRedo)
+            }
         }
         SkeuoRail {
             BrushPill(vm)
@@ -341,7 +362,7 @@ private fun TopRail(vm: StudioViewModel, wide: Boolean, onBack: () -> Unit, modi
                     .androidxSemantics("Current color"),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(Modifier.size(34.dp).clip(CircleShape).background(Color(vm.color)).border(3.dp, Color(0xFFE8E9EE), CircleShape))
+                Box(Modifier.size(34.dp).clip(CircleShape).background(Color(vm.color)).border(3.dp, com.silpa.core.design.StudioChrome.Label, CircleShape))
             }
             if (wide) SkeuoToolKey(TablerIcons.Maximize, "Full screen", false, { vm.fullscreen = true })
         }
@@ -357,20 +378,20 @@ private fun BrushPill(vm: StudioViewModel) {
     val open = vm.panel == Panel.Brushes || vm.panel == Panel.BrushStudio
     Box(
         Modifier.height(48.dp).widthIn(max = 132.dp).clip(RoundedCornerShape(14.dp))
-            .background(if (open) Color(0xFF1F3FD1) else Color(0xFF34363C))
+            .background(if (open) com.silpa.core.design.StudioChrome.Selected else com.silpa.core.design.StudioChrome.Key)
             .clickable(onClickLabel = "Open brush library") { vm.panel = if (vm.panel == Panel.Brushes) Panel.None else Panel.Brushes }
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column {
             Text(b.name, style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(b.set, style = MaterialTheme.typography.labelSmall, color = Color(0xB3FFFFFF), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(b.set, style = MaterialTheme.typography.labelSmall, color = com.silpa.core.design.StudioChrome.LabelDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
-fun ToolRail(vm: StudioViewModel, vertical: Boolean, available: Dp = 1000.dp) {
+fun ToolRail(vm: StudioViewModel, vertical: Boolean, available: Dp = 1000.dp) = com.silpa.core.design.CappedFontScale {
     // Seven keys must fit even a 320dp phone: shrink spacing first, then keys (never below 40dp).
     val n = Tool.entries.size
     val gap = if (available < 400.dp) 3.dp else 6.dp
@@ -395,15 +416,25 @@ fun ToolRail(vm: StudioViewModel, vertical: Boolean, available: Dp = 1000.dp) {
 }
 
 @Composable
-private fun SizeOpacity(vm: StudioViewModel, length: Dp, modifier: Modifier = Modifier) {
+private fun SizeOpacity(vm: StudioViewModel, length: Dp, modifier: Modifier = Modifier, sideBySide: Boolean = false) = com.silpa.core.design.CappedFontScale {
     val b = vm.brush
+    val label = com.silpa.core.design.StudioChrome.Label
+    val size = @Composable { m: Modifier -> com.silpa.core.design.SilpaFader(sizeToSlider(b.size), { v -> vm.updateBrush { it.copy(size = sliderToSize(v)) }; vm.sizePreviewUntil = System.currentTimeMillis() + 700; vm.invalidateView() }, "Brush size", m) }
+    val opacity = @Composable { m: Modifier -> com.silpa.core.design.SilpaFader(b.opacity, { v -> vm.updateBrush { it.copy(opacity = v.coerceIn(0.01f, 1f)) } }, "Brush opacity", m, accent = com.silpa.core.design.StudioChrome.OpacityAccent) }
     SkeuoRail(modifier, vertical = true) {
-        SkeuoToolKey(TablerIcons.ArrowBackUp, "Undo", false, vm::undo, enabled = vm.canUndo || vm.floating != null)
-        SkeuoToolKey(TablerIcons.ArrowForwardUp, "Redo", false, vm::redo, enabled = vm.canRedo)
-        Text("${b.size.roundToInt()}px", style = MaterialTheme.typography.labelSmall, color = Color(0xFFE8E9EE))
-        com.silpa.core.design.SilpaFader(sizeToSlider(b.size), { v -> vm.updateBrush { it.copy(size = sliderToSize(v)) }; vm.sizePreviewUntil = System.currentTimeMillis() + 700; vm.invalidateView() }, "Brush size", Modifier.height(length))
-        com.silpa.core.design.SilpaFader(b.opacity, { v -> vm.updateBrush { it.copy(opacity = v.coerceIn(0.01f, 1f)) } }, "Brush opacity", Modifier.height(length * 0.8f), accent = Color(0xFFB8C4FF))
-        Text("${(b.opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = Color(0xFFE8E9EE))
+        if (sideBySide) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("${b.size.roundToInt()}px", style = MaterialTheme.typography.labelSmall, color = label); size(Modifier.height(length)) }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("${(b.opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = label); opacity(Modifier.height(length)) }
+            }
+        } else {
+            SkeuoToolKey(TablerIcons.ArrowBackUp, "Undo", false, vm::undo, enabled = vm.canUndo || vm.floating != null)
+            SkeuoToolKey(TablerIcons.ArrowForwardUp, "Redo", false, vm::redo, enabled = vm.canRedo)
+            Text("${b.size.roundToInt()}px", style = MaterialTheme.typography.labelSmall, color = label)
+            size(Modifier.height(length))
+            opacity(Modifier.height(length * 0.8f))
+            Text("${(b.opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = label)
+        }
     }
 }
 
@@ -420,7 +451,8 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
         modifier = Modifier.widthIn(max = 720.dp),
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val barScroll = rememberScrollState()
+            Row(Modifier.edgeFade(barScroll).horizontalScroll(barScroll), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (vm.editingMask) {
                     TextButton({ vm.editingMask = false }) { Text("Done") }
                     Text("Mask: paint hides, erase reveals", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
@@ -457,23 +489,7 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
                         SelectOp.entries.forEach { o -> FilterChip(vm.selectOp == o, { vm.selectOp = o }, { Text(o.name) }) }
                         Divider()
                         TextButton(vm::selectAll) { Text("All") }
-                        var feather by remember { mutableStateOf(false) }
-                        TextButton({ feather = true }, enabled = vm.selection.active) { Text("Feather") }
-                        if (feather) {
-                            var r by remember { mutableStateOf(12f) }
-                            androidx.compose.material3.AlertDialog({ feather = false }, title = { Text("Feather selection") }, text = {
-                                Column { Text("Softens the edge by ${r.roundToInt()} px"); Slider(r, { r = it }, valueRange = 1f..150f) }
-                            }, confirmButton = { TextButton({ feather = false; vm.featherSelection(r) }) { Text("Feather") } }, dismissButton = { TextButton({ feather = false }) { Text("Cancel") } })
-                        }
-                        TextButton(vm::copySelectionToClipboard) { Text("Copy") }
-                        TextButton(vm::paste, enabled = StudioClipboard.bitmap != null) { Text("Paste") }
-                        TextButton(vm::invertSelection) { Text("Invert") }
-                        TextButton(vm::deselect) { Text("Deselect") }
-                        TextButton({ vm.copyToNewLayer(false) }) { Text("Copy → layer") }
-                        TextButton({ vm.copyToNewLayer(true) }) { Text("Cut → layer") }
-                        TextButton(vm::saveToBank) { Text("Save to Bank") }
-                        TextButton(vm::fillSelected) { Text("Fill") }
-                        TextButton(vm::clearSelected) { Text("Clear") }
+                        if (!vm.selection.active) TextButton(vm::paste, enabled = StudioClipboard.bitmap != null) { Text("Paste") }
                     }
                     Tool.Transform -> if (vm.activeIsVector) {
                         Text(if (vm.selectedStroke == null) "Vector: tap a line to pick it. Drag moves, pinch scales and turns (all lines when none is picked)" else "Line picked",
@@ -518,6 +534,7 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
                     else -> Unit
                 }
             }
+            if (vm.tool == Tool.Select && vm.selection.active) SelectionActions(vm)
             if ((vm.tool == Tool.Brush || vm.tool == Tool.Eraser) && vm.drawMode != DrawMode.Freehand) {
                 Text(vm.drawMode.label + " · " + when (vm.drawMode) {
                     DrawMode.Line -> "Drag to draw a straight line"
@@ -545,6 +562,32 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
     }
 }
 
+/** What you can do with the current selection: its own row, so the actions are visible as soon as something is selected. */
+@Composable
+private fun SelectionActions(vm: StudioViewModel) {
+    var feather by remember { mutableStateOf(false) }
+    val sc = rememberScrollState()
+    Row(Modifier.edgeFade(sc).horizontalScroll(sc).padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Selection", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp, end = 4.dp))
+        TextButton(vm::copySelectionToClipboard) { Text("Copy") }
+        TextButton(vm::paste, enabled = StudioClipboard.bitmap != null) { Text("Paste") }
+        TextButton({ vm.copyToNewLayer(true) }) { Text("Cut → layer") }
+        TextButton({ vm.copyToNewLayer(false) }) { Text("Copy → layer") }
+        TextButton(vm::saveToBank) { Text("Save to Bank") }
+        TextButton(vm::fillSelected) { Text("Fill") }
+        TextButton(vm::clearSelected) { Text("Clear") }
+        TextButton({ feather = true }) { Text("Feather") }
+        TextButton(vm::invertSelection) { Text("Invert") }
+        TextButton(vm::deselect) { Text("Deselect") }
+    }
+    if (feather) {
+        var r by remember { mutableStateOf(12f) }
+        androidx.compose.material3.AlertDialog({ feather = false }, title = { Text("Feather selection") }, text = {
+            Column { Text("Softens the edge by ${r.roundToInt()} px"); Slider(r, { r = it }, valueRange = 1f..150f) }
+        }, confirmButton = { TextButton({ feather = false; vm.featherSelection(r) }) { Text("Feather") } }, dismissButton = { TextButton({ feather = false }) { Text("Cancel") } })
+    }
+}
+
 fun StrokeAssist.icon() = when (this) {
     StrokeAssist.Shape -> TablerIcons.Shape
     StrokeAssist.Curve -> TablerIcons.WaveSine
@@ -559,8 +602,8 @@ private fun StrokeAssistChip(vm: StudioViewModel, compact: Boolean) {
     var open by remember { mutableStateOf(false) }
     Box {
         val a = vm.strokeAssist
-        if (compact) FilterChip(true, { open = true }, { Icon(a.icon(), "Stroke assist: ${a.label}", Modifier.size(20.dp)) })
-        else FilterChip(true, { open = true }, { Text(a.label) }, leadingIcon = { Icon(a.icon(), null, Modifier.size(16.dp)) })
+        FilterChip(true, { open = true }, { Text(a.label, maxLines = 1) }, leadingIcon = { Icon(a.icon(), null, Modifier.size(16.dp)) },
+            modifier = Modifier.semantics { contentDescription = "Stroke assist: ${a.label}" })
         androidx.compose.material3.DropdownMenu(open, { open = false }) {
             Text("Stroke assist", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             StrokeAssist.entries.forEach { m ->

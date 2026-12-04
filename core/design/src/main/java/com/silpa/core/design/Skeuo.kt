@@ -112,7 +112,10 @@ fun SkeuoToolKey(
         if (caption == null) Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
         else Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-            androidx.compose.material3.Text(caption, fontSize = androidx.compose.ui.unit.TextUnit(9.5f, androidx.compose.ui.unit.TextUnitType.Sp), maxLines = 1, lineHeight = androidx.compose.ui.unit.TextUnit(10f, androidx.compose.ui.unit.TextUnitType.Sp))
+            CappedFontScale(1.1f) {
+                androidx.compose.material3.Text(caption, fontSize = androidx.compose.ui.unit.TextUnit(10.5f, androidx.compose.ui.unit.TextUnitType.Sp), maxLines = 1, softWrap = false,
+                    lineHeight = androidx.compose.ui.unit.TextUnit(11f, androidx.compose.ui.unit.TextUnitType.Sp), letterSpacing = androidx.compose.ui.unit.TextUnit(-0.2f, androidx.compose.ui.unit.TextUnitType.Sp))
+            }
         }
     }
 }
