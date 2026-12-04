@@ -33,7 +33,19 @@ object StudioChrome {
     val Label = Color(0xFFE8E9EE)
     val LabelDim = Color(0xB3FFFFFF)
     val OpacityAccent = Color(0xFFB8C4FF)
+    /** Canvas backdrop and paper checkerboard, as ARGB ints for the Android View canvas. */
+    const val BackdropArgb = 0xFF2A2B2F.toInt()
+    const val CheckerLightArgb = 0xFFFFFFFF.toInt()
+    const val CheckerDarkArgb = 0xFFDADCE2.toInt()
+    /** Canvas overlays: guides, handles, vertices and the mask tint. */
+    const val GuideArgb = 0xFF4CB4E6.toInt()
+    const val HandleArgb = 0xFF1F3FD1.toInt()
+    const val HandleWarmArgb = 0xFFF28B6B.toInt()
+    const val MaskTintArgb = 0xFF4C6BFF.toInt()
+    const val PreviewInkArgb = 0xFFE8E9EE.toInt()
+    const val DefaultInkArgb = 0xFF1F3FD1.toInt()
 }
+
 
 /**
  * Lets fixed-size chrome (tool keys, rails) follow the user's text size up to [max], so large

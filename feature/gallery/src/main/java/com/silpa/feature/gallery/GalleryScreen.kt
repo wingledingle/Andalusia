@@ -217,9 +217,9 @@ private fun PostTile(p: GalleryPost, liked: Boolean, onClick: () -> Unit) {
                 Text(p.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(p.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (p.mature) Text("18+", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(end = 4.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFFB3261E)).padding(horizontal = 4.dp, vertical = 1.dp))
-            if (p.featured) Icon(TablerIcons.Star, "Featured", Modifier.size(14.dp).padding(end = 2.dp), tint = Color(0xFFE8B931))
-            Icon(TablerIcons.Heart, null, Modifier.size(14.dp), tint = if (liked) Color(0xFFF28B6B) else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (p.mature) Text("18+", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(end = 4.dp).clip(RoundedCornerShape(6.dp)).background(com.silpa.core.design.SilpaColors.Mature).padding(horizontal = 4.dp, vertical = 1.dp))
+            if (p.featured) Icon(TablerIcons.Star, "Featured", Modifier.size(14.dp).padding(end = 2.dp), tint = com.silpa.core.design.SilpaColors.Featured)
+            Icon(TablerIcons.Heart, null, Modifier.size(14.dp), tint = if (liked) com.silpa.core.design.SilpaColors.Liked else MaterialTheme.colorScheme.onSurfaceVariant)
             Text(" ${p.likes}", style = MaterialTheme.typography.labelSmall)
         }
     }
@@ -324,7 +324,7 @@ private fun PostDetail(backend: GalleryBackend, post: GalleryPost, liked: Boolea
                         Column(Modifier.padding(16.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 TextButton({ val on = !isLiked; isLiked = on; likes += if (on) 1 else -1; onLike(on); act { backend.like(post.id, on) } }) {
-                                    Icon(TablerIcons.Heart, null, tint = if (isLiked) Color(0xFFF28B6B) else MaterialTheme.colorScheme.onSurface)
+                                    Icon(TablerIcons.Heart, null, tint = if (isLiked) com.silpa.core.design.SilpaColors.Liked else MaterialTheme.colorScheme.onSurface)
                                     Text("  $likes ${if (likes == 1) "like" else "likes"}")
                                 }
                                 Icon(TablerIcons.MessageCircle, null, Modifier.size(18.dp)); Text("  ${comments.size}")
@@ -481,7 +481,7 @@ private fun MyGallery(backend: GalleryBackend, onDismiss: () -> Unit) {
                             Box(Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)).background(Color.White)) {
                                 t?.let { Image(it, p.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                                 IconButton({ act { backend.removeFromCollection(c.id, p.id); collectionPosts.remove(p) } }, Modifier.align(Alignment.TopEnd).size(28.dp)) {
-                                    Icon(TablerIcons.X, "Remove ${p.title}", Modifier.size(14.dp).background(Color(0x99000000), CircleShape), tint = Color.White)
+                                    Icon(TablerIcons.X, "Remove ${p.title}", Modifier.size(14.dp).background(com.silpa.core.design.SilpaColors.Scrim, CircleShape), tint = Color.White)
                                 }
                             }
                         }

@@ -1,0 +1,1 @@
+Brush packs: import and export brushes. Curved (fisheye) perspective guides. Radial blur. Trash with 30-day restore. Camera import and cutouts in the Image Bank. Palette from image. PNG sequence export. Stylus tilt and rotation support. Clearer layout on landscape phones and with large text, a new selection actions bar, and many small fixes.

@@ -146,16 +146,16 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
 
     private val checker: BitmapShader by lazy {
         val b = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
-        Canvas(b).apply { drawColor(0xFFFFFFFF.toInt()); val p = Paint().apply { color = 0xFFDADCE2.toInt() }; drawRect(0f, 0f, 16f, 16f, p); drawRect(16f, 16f, 32f, 32f, p) }
+        Canvas(b).apply { drawColor(com.silpa.core.design.StudioChrome.CheckerLightArgb); val p = Paint().apply { color = com.silpa.core.design.StudioChrome.CheckerDarkArgb }; drawRect(0f, 0f, 16f, 16f, p); drawRect(16f, 16f, 32f, 32f, p) }
         BitmapShader(b, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
     }
-    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2A2B2F.toInt(); setShadowLayer(18f, 0f, 6f, 0x88000000.toInt()) }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = com.silpa.core.design.StudioChrome.BackdropArgb; setShadowLayer(18f, 0f, 6f, 0x88000000.toInt()) }
     private val overlay = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * resources.displayMetrics.density }
     private val dim = Paint().apply { color = 0x66000000 }
     private val dstOut = Paint().apply { blendMode = BlendMode.DST_OUT }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(0xFF2A2B2F.toInt())
+        canvas.drawColor(com.silpa.core.design.StudioChrome.BackdropArgb)
         val d = vm.doc ?: return
         if (!fitted) fit()
         val docRect = RectF(0f, 0f, d.width.toFloat(), d.height.toFloat())
@@ -191,7 +191,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         }
         // Selection pen: show the area being painted as a cobalt tint.
         if (vm.selectionPenActive) comp.stroke?.let { st ->
-            val tint = Paint().apply { colorFilter = android.graphics.PorterDuffColorFilter(0xFF4C6BFF.toInt(), android.graphics.PorterDuff.Mode.SRC_IN); alpha = 110 }
+            val tint = Paint().apply { colorFilter = android.graphics.PorterDuffColorFilter(com.silpa.core.design.StudioChrome.MaskTintArgb, android.graphics.PorterDuff.Mode.SRC_IN); alpha = 110 }
             for ((k, t) in st.tiles) canvas.drawBitmap(t, (keyX(k) * TILE).toFloat(), (keyY(k) * TILE).toFloat(), tint)
         }
 
@@ -222,7 +222,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
         if (vm.tool == Tool.Transform && vm.activeIsVector) {
             val list = d.layers.getOrNull(d.activeIndex)?.vector
             val sel = vm.selectedStroke
-            val hp = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f * density; color = 0xFF4CB4E6.toInt(); strokeJoin = Paint.Join.ROUND }
+            val hp = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f * density; color = com.silpa.core.design.StudioChrome.GuideArgb; strokeJoin = Paint.Join.ROUND }
             list?.forEachIndexed { i, st ->
                 if (sel != null && i != sel) return@forEachIndexed
                 hp.alpha = if (sel == null) 90 else 255
@@ -240,7 +240,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
                 lp.color = col; lp.strokeWidth = w * density
                 canvas.drawCircle(pen.x, pen.y, r, lp); canvas.drawLine(pen.x, pen.y, h.x, h.y, lp)
             }
-            lp.style = Paint.Style.FILL; lp.color = 0xFF4CB4E6.toInt(); canvas.drawCircle(a.x, a.y, 2.5f * density, lp)
+            lp.style = Paint.Style.FILL; lp.color = com.silpa.core.design.StudioChrome.GuideArgb; canvas.drawCircle(a.x, a.y, 2.5f * density, lp)
         }
         if (vm.floating != null) when (vm.transformMode) {
             TransformMode.Warp -> drawWarpGrid(canvas)
@@ -262,7 +262,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
             vm.shapePoints.forEachIndexed { i, q ->
                 val v = toView(q.x, q.y)
                 canvas.drawCircle(v.x, v.y, (if (i == 0 && vm.drawMode == DrawMode.Polygon) 10 else 7) * density, hp)
-                overlay.color = 0xFF1F3FD1.toInt(); canvas.drawCircle(v.x, v.y, (if (i == 0 && vm.drawMode == DrawMode.Polygon) 10 else 7) * density, overlay)
+                overlay.color = com.silpa.core.design.StudioChrome.HandleArgb; canvas.drawCircle(v.x, v.y, (if (i == 0 && vm.drawMode == DrawMode.Polygon) 10 else 7) * density, overlay)
             }
         }
         predicted?.let { p -> if (mode == Mode.Draw && p.size == 4) {
@@ -336,7 +336,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
             canvas.restore()
             pts.forEachIndexed { i, vp ->
                 val v = toView(vp[0], vp[1])
-                val hp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (i < 2) 0xFFF28B6B.toInt() else 0xFF4CB4E6.toInt() }
+                val hp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (i < 2) com.silpa.core.design.StudioChrome.HandleWarmArgb else com.silpa.core.design.StudioChrome.GuideArgb }
                 canvas.drawCircle(v.x, v.y, (if (g.editing && i < 2) 14 else 6) * density, hp)
             }
         } else if (g.perspective > 0) {
@@ -378,7 +378,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
 
     private fun drawTransformBox(canvas: Canvas) {
         val c = viewCorners()
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = 0xFF4CB4E6.toInt() }
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = com.silpa.core.design.StudioChrome.GuideArgb }
         val path = Path().apply { moveTo(c[0], c[1]); lineTo(c[2], c[3]); lineTo(c[4], c[5]); lineTo(c[6], c[7]); close() }
         canvas.drawPath(path, p)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
@@ -414,7 +414,7 @@ class CanvasView(context: Context, private val vm: StudioViewModel, private val 
             canvas.drawPath(path, p)
         }
         val h = viewHandles(); val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        p.color = 0xFF4CB4E6.toInt(); p.strokeWidth = 1.5f * density
+        p.color = com.silpa.core.design.StudioChrome.GuideArgb; p.strokeWidth = 1.5f * density
         for (i in 0 until 16) { canvas.drawCircle(h[i * 2], h[i * 2 + 1], 8 * density, fill); canvas.drawCircle(h[i * 2], h[i * 2 + 1], 8 * density, p) }
     }
 

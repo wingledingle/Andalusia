@@ -115,7 +115,7 @@ import kotlin.math.sin
 private val previewCache = LruCache<String, Bitmap>(160)
 
 /** Renders a sample S-stroke with a pressure ramp through the real engine. */
-fun renderBrushPreview(b: BrushSettings, w: Int = 420, h: Int = 96, color: Int = 0xFFE8E9EE.toInt()): Bitmap {
+fun renderBrushPreview(b: BrushSettings, w: Int = 420, h: Int = 96, color: Int = com.silpa.core.design.StudioChrome.PreviewInkArgb): Bitmap {
     val key = "${b.hashCode()}:$w:$h:$color"
     previewCache.get(key)?.let { return it }
     val doc = Document(w, h); val l = doc.newLayer(); doc.layers += l
@@ -233,7 +233,7 @@ fun BrushStudioPanel(vm: StudioViewModel, close: () -> Unit) {
         TextButton({ BrushLibrary.byId(b.id)?.let { def -> vm.updateBrush { def } } }) { Text("Reset") }
     }) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
-            Surface(shape = RoundedCornerShape(16.dp), color = Color(0xFF1A1B1E), modifier = Modifier.fillMaxWidth()) { BrushPreview(b, Modifier.padding(8.dp)) }
+            Surface(shape = RoundedCornerShape(16.dp), color = com.silpa.core.design.SilpaColors.PreviewWell, modifier = Modifier.fillMaxWidth()) { BrushPreview(b, Modifier.padding(8.dp)) }
             Section("Shape")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TipShape.entries.filter { it != TipShape.Image || b.tip == TipShape.Image }.forEach { t -> FilterChip(b.tip == t, { up { it.copy(tip = t) } }, { Text(t.name) }) }
@@ -246,7 +246,7 @@ fun BrushStudioPanel(vm: StudioViewModel, close: () -> Unit) {
                     SwitchRow("Follow stroke", b.followDirection) { v -> up { it.copy(followDirection = v) } }
                     SwitchRow("Follow pen rotation", b.penOrientation) { v -> up { it.copy(penOrientation = v) } }
                 }
-                SkeuoKnob(value = b.angle, onValueChange = { v -> up { it.copy(angle = v) } }, valueRange = 0f..180f, knobSize = 72.dp, palette = SkeuoPalettes.Steel, accentColor = Color(0xFF4CB4E6))
+                SkeuoKnob(value = b.angle, onValueChange = { v -> up { it.copy(angle = v) } }, valueRange = 0f..180f, knobSize = 72.dp, palette = SkeuoPalettes.Steel, accentColor = com.silpa.core.design.SilpaColors.Accent)
             }
             Section("Stroke")
             LabeledSlider("Size", sizeToSlider(b.size), 0f..1f, { "${sliderToSize(it).roundToInt()}px" }) { v -> up { it.copy(size = sliderToSize(v)) } }
@@ -329,7 +329,7 @@ fun ColorPanel(vm: StudioViewModel, close: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // Main colour in front, second colour behind (like paper swatches); Swap trades them.
                 Box(Modifier.size(64.dp, 52.dp)) {
-                    Box(Modifier.align(Alignment.BottomEnd).size(32.dp).clip(CircleShape).background(Color(vm.secondaryColor)).border(2.dp, Color(0xFF8D9099), CircleShape)
+                    Box(Modifier.align(Alignment.BottomEnd).size(32.dp).clip(CircleShape).background(Color(vm.secondaryColor)).border(2.dp, com.silpa.core.design.SilpaColors.SwatchRim, CircleShape)
                         .semantics { contentDescription = "Second colour" })
                     Box(Modifier.align(Alignment.TopStart).size(44.dp).clip(CircleShape).background(Color(vm.color)).border(2.dp, Color.White, CircleShape)
                         .semantics { contentDescription = "Main colour" })
@@ -400,7 +400,7 @@ fun ColorPanel(vm: StudioViewModel, close: () -> Unit) {
 fun Swatch(c: Int, size: androidx.compose.ui.unit.Dp = 38.dp, onClick: () -> Unit) {
     // 48dp touch target around a smaller visible dot (Android accessibility minimum).
     Box(Modifier.size(maxOf(size, 46.dp)).clip(CircleShape).clickable(onClickLabel = "Use colour #%06X".format(c and 0xFFFFFF), onClick = onClick), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(size).clip(CircleShape).background(Color(c)).border(1.dp, Color(0x55FFFFFF), CircleShape))
+        Box(Modifier.size(size).clip(CircleShape).background(Color(c)).border(1.dp, com.silpa.core.design.SilpaColors.RingOnDark, CircleShape))
     }
 }
 

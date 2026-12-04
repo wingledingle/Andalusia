@@ -59,7 +59,7 @@ fun PagesPanel(vm: StudioViewModel, share: (java.io.File, String) -> Unit, close
                             .clickable(onClickLabel = "Open page ${i + 1}") { vm.openPage(p.id) }.padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(Modifier.size(56.dp, 76.dp).clip(RoundedCornerShape(4.dp)).background(Color.White).border(1.dp, Color(0x33000000), RoundedCornerShape(4.dp))) {
+                        Box(Modifier.size(56.dp, 76.dp).clip(RoundedCornerShape(4.dp)).background(Color.White).border(1.dp, com.silpa.core.design.SilpaColors.PaperEdge, RoundedCornerShape(4.dp))) {
                             thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                         }
                         Spacer(Modifier.width(12.dp))

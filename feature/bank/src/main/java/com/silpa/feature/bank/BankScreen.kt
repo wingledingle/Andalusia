@@ -262,7 +262,7 @@ private fun BankTile(item: BankItem, onClick: () -> Unit) {
     Box(Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(14.dp)).background(Color.White).clickable(onClick = onClick)) {
         img?.let { Image(it, "${item.category}: ${item.tags.joinToString()}", Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         Text(item.category, style = MaterialTheme.typography.labelSmall, color = Color.White,
-            modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xAA121316)).padding(horizontal = 6.dp, vertical = 2.dp))
+            modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(8.dp)).background(com.silpa.core.design.SilpaColors.ScrimSoft).padding(horizontal = 6.dp, vertical = 2.dp))
     }
 }
 

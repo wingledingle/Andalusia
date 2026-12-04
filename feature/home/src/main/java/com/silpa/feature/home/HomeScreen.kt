@@ -293,7 +293,7 @@ fun HomeScreen(brandMark: Int, onOpenProject: (String) -> Unit, modifier: Modifi
             BannerAd()
         }
         working?.let {
-            Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) { Text(it, style = MaterialTheme.typography.titleMedium) }
+            Box(Modifier.fillMaxSize().background(com.silpa.core.design.SilpaColors.Scrim), contentAlignment = Alignment.Center) { Text(it, style = MaterialTheme.typography.titleMedium) }
         }
     }
 
@@ -335,12 +335,12 @@ private fun Hero(wide: Boolean, shortScreen: Boolean, onStart: () -> Unit) {
         while (true) { delay(5000); if (!pager.isScrollInProgress) pager.animateScrollToPage((pager.currentPage + 1) % HeroArt.size) }
     }
     val lines = listOf("Draw your world", "Characters come alive", "Ink like a pro", "Paint anywhere", "Sketch every day", "Your story, your style", "Classic meets new")
-    val tints = listOf(Color(0xFF1F3FD1), Color(0xFF7A2E8E), Color(0xFF0E6E8C), Color(0xFF8C3A2B), Color(0xFF2E6B3F), Color(0xFF6B4E1F), Color(0xFF3A2E6B))
+    val tints = com.silpa.core.design.SilpaColors.HeroTints
     Column {
         HorizontalPager(pager, pageSpacing = 12.dp) { page ->
             val art = HeroArt[page]
             BoxWithConstraints(Modifier.fillMaxWidth().height(heroH).shadow(12.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp))
-                .background(Brush.linearGradient(listOf(tints[page % tints.size], Color(0xFF121316))))) {
+                .background(Brush.linearGradient(listOf(tints[page % tints.size], com.silpa.core.design.SilpaColors.HeroBase)))) {
                 // The art card never takes more than ~42% of the width, so large text keeps room to wrap.
                 val artW = minOf(heroH * 0.85f, maxWidth * 0.42f)
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
@@ -348,7 +348,7 @@ private fun Hero(wide: Boolean, shortScreen: Boolean, onStart: () -> Unit) {
                         Text(lines[page % lines.size], style = if (shortScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2)
                         if (!shortScreen) {
                             Spacer(Modifier.height(6.dp))
-                            Text("Pro brushes, layers, comics & animation.", style = MaterialTheme.typography.bodyMedium, color = Color(0xCCFFFFFF), maxLines = 3)
+                            Text("Pro brushes, layers, comics & animation.", style = MaterialTheme.typography.bodyMedium, color = com.silpa.core.design.SilpaColors.OnHeroDim, maxLines = 3)
                         }
                         Spacer(Modifier.height(if (shortScreen) 8.dp else 14.dp))
                         com.silpa.core.design.SilpaButton(text = if (wide) "Start drawing" else "Draw", onClick = onStart, palette = SilpaSkeuo.Cobalt)
@@ -362,7 +362,7 @@ private fun Hero(wide: Boolean, shortScreen: Boolean, onStart: () -> Unit) {
         }
         Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.Center) {
             repeat(HeroArt.size) { i ->
-                Box(Modifier.padding(3.dp).size(if (i == pager.currentPage) 18.dp else 6.dp, 6.dp).clip(CircleShape).background(if (i == pager.currentPage) Color(0xFF4CB4E6) else MaterialTheme.colorScheme.outlineVariant))
+                Box(Modifier.padding(3.dp).size(if (i == pager.currentPage) 18.dp else 6.dp, 6.dp).clip(CircleShape).background(if (i == pager.currentPage) com.silpa.core.design.SilpaColors.Accent else MaterialTheme.colorScheme.outlineVariant))
             }
         }
     }

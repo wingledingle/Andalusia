@@ -1,7 +1,7 @@
 # Publishing Silpa on Google Play
 
 Everything that can be prepared in the code is done: release build with R8, App Bundle,
-16 KB page-size compatible native libraries, target SDK 36, backups, version 1.0.0 (code 100),
+16 KB page-size compatible native libraries, target SDK 36, backups, version 1.5.1 (code 111),
 store listing text and graphics in `fastlane/metadata/android/en-US/`, and a privacy policy.
 The steps below need **your** accounts. Follow them in order.
 
@@ -63,7 +63,7 @@ Easiest: GitHub → repository **Settings → Pages → Deploy from branch → `
 | Privacy policy | Your hosted URL from step 4 |
 | App access | All functionality available without special access |
 | Ads | **Yes, my app contains ads** |
-| Content rating (IARC) | Category: *All other app types*. No violence, sexuality, language, drugs or gambling *as app content*; **digital purchases: yes**. Users interacting/sharing content: **No** without the gallery; **Yes** with the gallery (user-generated content, moderated). Answer honestly for the bundled artwork and icon. |
+| Content rating (IARC) | Category: *All other app types*. No violence, sexuality, language, drugs or gambling *as app content*; **digital purchases: yes**. Users interacting/sharing content: **No** without the gallery; **Yes** with the gallery (user-generated content, moderated). Mature posts are hidden unless an 18+ user opts in; explicit sexual content is never allowed by the gallery rules. Answer honestly for the bundled artwork and icon. |
 | User-generated content (with gallery) | Terms accepted before posting; pre-moderation of every post; in-app report for posts, comments and users; in-app blocking; auto-hide after 3 reports; in-app account deletion (Gallery → My gallery). |
 | Account deletion (with gallery) | In-app: Gallery → My gallery → Delete my gallery account. Web: provide your support email/URL. |
 | Target audience | 13+ age groups (not designed for children); app does not appeal primarily to children |
@@ -78,13 +78,13 @@ Easiest: GitHub → repository **Settings → Pages → Deploy from branch → `
 - **App info and performance → Crash logs, Diagnostics** — collected and shared — Analytics, Fraud prevention.
 - **Financial info → Purchase history** — collected, not shared — App functionality (Pro unlock).
 - Photos, files and drawings are processed on device only → **not collected** (without the gallery).
-- **With the gallery**, also declare: **Photos and videos → Photos** (artwork the user posts), **App activity → Other user-generated content** (titles, comments), **Personal info → User IDs** (random account ID) and **Name** (display name). Collected, not shared, purposes **App functionality**; users can request deletion (in-app).
+- **With the gallery**, also declare: **Photos and videos → Photos** (artwork the user posts), **App activity → Other user-generated content** (titles, comments), **Personal info → User IDs** (random account ID), **Name** (display name) and **Personal info → Other info** (date of birth, only if the user turns on mature content; used for age verification). Collected, not shared, purposes **App functionality**; users can request deletion (in-app).
 
 5. **Testing → Closed testing**: create a track, upload `app-release.aab`, add testers.
    **New personal developer accounts must run a closed test with at least 12 testers for 14 continuous
    days** before Google lets you apply for production access.
 6. **Production → Create release** → upload the same `.aab` (or promote from testing) → paste
-   `changelogs/100.txt` → choose countries → **Send for review**.
+   the newest file in `changelogs/` (`111.txt` for 1.5.1) → choose countries → **Send for review**.
 
 ## 6. Every later update
 Bump `versionCode` (and `versionName`) in `app/build.gradle.kts`, run `./gradlew bundleRelease`,

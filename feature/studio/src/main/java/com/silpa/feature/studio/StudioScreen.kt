@@ -526,7 +526,7 @@ private fun ContextBar(vm: StudioViewModel, compact: Boolean) {
                         if (vm.fillMode != FillMode.Flood) {
                             Divider()
                             FilterChip(vm.gradientToTransparent, { vm.gradientToTransparent = !vm.gradientToTransparent }, { Text(if (vm.gradientToTransparent) "Fade to transparent" else "To 2nd colour") },
-                                leadingIcon = { Box(Modifier.size(14.dp).clip(CircleShape).background(if (vm.gradientToTransparent) Color.Transparent else Color(vm.secondaryColor)).border(1.dp, Color(0x88FFFFFF), CircleShape)) })
+                                leadingIcon = { Box(Modifier.size(14.dp).clip(CircleShape).background(if (vm.gradientToTransparent) Color.Transparent else Color(vm.secondaryColor)).border(1.dp, com.silpa.core.design.SilpaColors.RingOnDarkStrong, CircleShape)) })
                         }
                         Divider()
                         Text("All layers", style = MaterialTheme.typography.labelLarge); Switch(vm.fillAllLayers, { vm.fillAllLayers = it })

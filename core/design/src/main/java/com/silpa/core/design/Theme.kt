@@ -22,6 +22,24 @@ object SilpaColors {
     /** Mid-dark neutral grey behind the canvas so it doesn't bias color perception. */
     val CanvasBackdrop = Color(0xFF2A2B2F)
     val Paper = Color(0xFFFFFFFF)
+    // Semantic colours outside the Material scheme. Keep literal colours here, not in screens.
+    val Accent = Sky
+    val CobaltBadge = Color(0xCC1F3FD1)
+    val CobaltTab = Color(0xAA1F3FD1)
+    val Mature = Color(0xFFB3261E)
+    val Featured = Color(0xFFE8B931)
+    val Liked = Coral
+    val Scrim = Color(0x99000000)
+    val ScrimSoft = Color(0xAA121316)
+    val PaperEdge = Color(0x33000000)
+    val PaperEdgeStrong = Color(0x55000000)
+    val RingOnDark = Color(0x55FFFFFF)
+    val RingOnDarkStrong = Color(0x88FFFFFF)
+    val SwatchRim = Color(0xFF8D9099)
+    val PreviewWell = Color(0xFF1A1B1E)
+    val HeroBase = Color(0xFF121316)
+    val OnHeroDim = Color(0xCCFFFFFF)
+    val HeroTints = listOf(Color(0xFF1F3FD1), Color(0xFF7A2E8E), Color(0xFF0E6E8C), Color(0xFF8C3A2B), Color(0xFF2E6B3F), Color(0xFF6B4E1F), Color(0xFF3A2E6B))
 }
 
 /** 4dp/8dp spacing grid. */

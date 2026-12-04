@@ -178,7 +178,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     var pickingCloneSource by mutableStateOf(false)
     private var cloneOffset: PointF? = null
     val customBrushes = mutableStateListOf<BrushSettings>()
-    var color by mutableIntStateOf(prefs.getInt("color", 0xFF1F3FD1.toInt()))
+    var color by mutableIntStateOf(prefs.getInt("color", com.silpa.core.design.StudioChrome.DefaultInkArgb))
     /** Second colour: gradients run from [color] to this; the gradient map uses both. */
     var secondaryColor by mutableIntStateOf(prefs.getInt("color2", Color.WHITE))
     var gradientToTransparent by mutableStateOf(true)

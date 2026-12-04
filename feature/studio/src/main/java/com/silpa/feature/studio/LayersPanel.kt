@@ -152,7 +152,7 @@ fun LayersPanel(vm: StudioViewModel, close: () -> Unit) {
                             val editing = vm.editingMask && active
                             val mt = remember(m.id, vm.layerVersions[m.id]) { vm.layerThumb(m, 96).asImageBitmap() }
                             Box(Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)).background(Color.White)
-                                .border(if (editing) 3.dp else 1.dp, if (editing) MaterialTheme.colorScheme.primary else Color(0x55000000), RoundedCornerShape(6.dp))
+                                .border(if (editing) 3.dp else 1.dp, if (editing) MaterialTheme.colorScheme.primary else com.silpa.core.design.SilpaColors.PaperEdgeStrong, RoundedCornerShape(6.dp))
                                 .clickable(onClickLabel = if (editing) "Stop editing mask" else "Edit mask") { vm.selectLayer(i); vm.editingMask = !editing }
                                 .semantics { contentDescription = "Mask of ${l.name}" }) { Image(mt, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                         }
@@ -218,8 +218,8 @@ private fun LayerThumb(vm: StudioViewModel, l: Layer) {
             else -> {
                 val thumb = remember(l.id, vm.layerVersions[l.id], vm.doc?.width) { vm.layerThumb(l, 120).asImageBitmap() }
                 Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                if (l.isVector) Icon(TablerIcons.VectorBeizer2, "Vector layer", Modifier.align(Alignment.BottomEnd).size(16.dp).background(Color(0xCC1F3FD1), RoundedCornerShape(4.dp)).padding(1.dp), tint = Color.White)
-                if (l.text != null) Icon(TablerIcons.Typography, "Text layer", Modifier.align(Alignment.BottomEnd).size(16.dp).background(Color(0xCC1F3FD1), RoundedCornerShape(4.dp)).padding(1.dp), tint = Color.White)
+                if (l.isVector) Icon(TablerIcons.VectorBeizer2, "Vector layer", Modifier.align(Alignment.BottomEnd).size(16.dp).background(com.silpa.core.design.SilpaColors.CobaltBadge, RoundedCornerShape(4.dp)).padding(1.dp), tint = Color.White)
+                if (l.text != null) Icon(TablerIcons.Typography, "Text layer", Modifier.align(Alignment.BottomEnd).size(16.dp).background(com.silpa.core.design.SilpaColors.CobaltBadge, RoundedCornerShape(4.dp)).padding(1.dp), tint = Color.White)
             }
         }
     }

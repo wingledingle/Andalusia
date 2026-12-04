@@ -539,7 +539,7 @@ fun ReferenceWindow(vm: StudioViewModel, bmp: Bitmap) {
                         val x = (fx * bmp.width).toInt().coerceIn(0, bmp.width - 1); val y = (fy * bmp.height).toInt().coerceIn(0, bmp.height - 1)
                         vm.pickColor(bmp.getPixel(x, y))
                     }, contentScale = ContentScale.Fit)
-                    Box(Modifier.align(Alignment.BottomEnd).size(28.dp).clip(RoundedCornerShape(topStart = 12.dp)).background(Color(0xAA1F3FD1))
+                    Box(Modifier.align(Alignment.BottomEnd).size(28.dp).clip(RoundedCornerShape(topStart = 12.dp)).background(com.silpa.core.design.SilpaColors.CobaltTab)
                         .pointerDrag { dx, _ -> width = (width + dx / density.density).coerceIn(140f, 600f) })
                 }
             }
@@ -567,7 +567,7 @@ fun Timeline(vm: StudioViewModel) {
                     val sel = i == d.activeIndex
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.size(56.dp, 44.dp).clip(RoundedCornerShape(8.dp)).background(Color.White)
-                            .border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color(0x33000000), RoundedCornerShape(8.dp))
+                            .border(if (sel) 3.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else com.silpa.core.design.SilpaColors.PaperEdge, RoundedCornerShape(8.dp))
                             .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Go to frame ${i + 1}") { vm.selectLayer(i) }) { Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                         Text("${n + 1}", style = MaterialTheme.typography.labelSmall)
                     }
