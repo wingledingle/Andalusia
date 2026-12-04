@@ -339,8 +339,10 @@ private fun Hero(wide: Boolean, shortScreen: Boolean, onStart: () -> Unit) {
     Column {
         HorizontalPager(pager, pageSpacing = 12.dp) { page ->
             val art = HeroArt[page]
-            Box(Modifier.fillMaxWidth().height(heroH).shadow(12.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp))
+            BoxWithConstraints(Modifier.fillMaxWidth().height(heroH).shadow(12.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp))
                 .background(Brush.linearGradient(listOf(tints[page % tints.size], Color(0xFF121316))))) {
+                // The art card never takes more than ~42% of the width, so large text keeps room to wrap.
+                val artW = minOf(heroH * 0.85f, maxWidth * 0.42f)
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f).padding(start = 22.dp, end = 8.dp)) {
                         Text(lines[page % lines.size], style = if (shortScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2)
@@ -352,7 +354,7 @@ private fun Hero(wide: Boolean, shortScreen: Boolean, onStart: () -> Unit) {
                         com.silpa.core.design.SilpaButton(text = if (wide) "Start drawing" else "Draw", onClick = onStart, palette = SilpaSkeuo.Cobalt)
                     }
                     // Art sits on a white "print" card so every illustration reads cleanly on the gradient.
-                    Box(Modifier.fillMaxHeight().aspectRatio(0.85f).padding(14.dp).shadow(10.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)).background(Color.White)) {
+                    Box(Modifier.fillMaxHeight().width(artW).padding(14.dp).shadow(10.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)).background(Color.White)) {
                         Image(painterResource(art.res), null, Modifier.fillMaxSize().padding(6.dp), contentScale = ContentScale.Fit)
                     }
                 }

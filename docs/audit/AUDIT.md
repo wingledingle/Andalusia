@@ -1,5 +1,15 @@
 # Silpa UX / UI / GUI audit — v1.5.0
 
+> **Status (1.5.1):** every finding below is fixed. The screenshots in this folder were re-rendered after the fixes.
+> - H1: studio labels capped at 1.1–1.15× text size, captions 10.5sp, no wrapping.
+> - H2/H3: on short screens, size and opacity sit side by side; panels open as a side sheet.
+> - H4: a Selection actions row appears while a selection is active.
+> - H5: the home hero grows with text size; the art card is capped at 42% width; pills wrap.
+> - M1: the studio is always dark (noted in Prefs); chrome colours are theme tokens.
+> - M2: scrolling rows fade at the edges; Perspective chips wrap.
+> - M3: snackbars are dark and sit at the top, clear of the bars.
+> - M4–M10, L1–L7: done as suggested.
+
 **Method:** 47 rendered screens (Robolectric, in this folder):
 - every studio tool and panel;
 - the new 1.5 screens;
