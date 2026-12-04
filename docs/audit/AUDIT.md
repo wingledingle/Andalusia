@@ -8,8 +8,7 @@
 > - M1: the studio is always dark (noted in Prefs); chrome colours are theme tokens.
 > - M2: scrolling rows fade at the edges; Perspective chips wrap.
 > - M3: snackbars are dark and sit at the top, clear of the bars.
-> - M4–M10, L1–L5, L7: done as suggested.
-> - L6: partly done. The studio chrome uses theme tokens; other screens still have some literal colours, which is harmless while the studio stays dark.
+> - M4–M10, L1–L7: done as suggested. Literal colours now live only in `SilpaColors` (Theme.kt) and `StudioChrome` (Adaptive.kt).
 
 **Method:** 47 rendered screens (Robolectric, in this folder):
 - every studio tool and panel;
