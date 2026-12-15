@@ -1,0 +1,106 @@
+name: Release to Google Play
+# Builds a signed App Bundle and (if PLAY_SERVICE_ACCOUNT_JSON is set) uploads it plus the
+# store listing in fastlane/metadata to Google Play. Run it from Actions -> "Release to Google Play".
+#
+# Repository secrets (Settings -> Secrets and variables -> Actions):
+#   UPLOAD_KEYSTORE_BASE64     required  base64 of the upload keystore (.jks, alias "upload")
+#   UPLOAD_KEYSTORE_PASSWORD   required  keystore and key password
+#   PLAY_SERVICE_ACCOUNT_JSON  optional  Play Console service account key; without it only the .aab is built
+#   ADMOB_APP_ID, ADMOB_BANNER_ID          optional  real AdMob IDs (otherwise Google test ads)
+#   SUPABASE_URL, SUPABASE_ANON_KEY        optional  enables the Gallery tab
+on:
+  workflow_dispatch:
+    inputs:
+      track:
+        description: Play track
+        type: choice
+        options: [internal, alpha, beta, production]
+        default: internal
+      status:
+        description: "Release status (new apps that were never published accept only draft)"
+        type: choice
+        options: [draft, completed]
+        default: draft
+      upload_listing:
+        description: Also upload store listing text and images
+        type: boolean
+        default: true
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Write signing config
+        env:
+          KEYSTORE_B64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
+          ADMOB_BANNER_ID: ${{ secrets.ADMOB_BANNER_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PW" ]; then
+            echo "::error::UPLOAD_KEYSTORE_BASE64 / UPLOAD_KEYSTORE_PASSWORD secrets are missing. See docs/PUBLISHING.md."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > silpa-upload.jks
+          {
+            echo "storeFile=silpa-upload.jks"
+            echo "storePassword=$KEYSTORE_PW"
+            echo "keyAlias=upload"
+            echo "keyPassword=$KEYSTORE_PW"
+            [ -n "$ADMOB_APP_ID" ] && echo "admobAppId=$ADMOB_APP_ID"
+            [ -n "$ADMOB_BANNER_ID" ] && echo "admobBannerId=$ADMOB_BANNER_ID"
+            [ -n "$SUPABASE_URL" ] && echo "supabaseUrl=$SUPABASE_URL"
+            [ -n "$SUPABASE_ANON_KEY" ] && echo "supabaseAnonKey=$SUPABASE_ANON_KEY"
+            true
+          } > keystore.properties
+          if [ -z "$ADMOB_APP_ID" ]; then echo "::warning::No ADMOB_APP_ID secret: this build shows Google TEST ads (no revenue)."; fi
+
+      - run: ./gradlew bundleRelease
+
+      - name: Check the bundle is signed with the upload key
+        run: |
+          AAB=app/build/outputs/bundle/release/app-release.aab
+          jarsigner -verify -verbose:summary "$AAB" | tail -3
+          if jarsigner -verify -verbose -certs "$AAB" | grep -q "CN=Android Debug"; then
+            echo "::error::Bundle is debug-signed"; exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: silpa-release-aab
+          path: app/build/outputs/bundle/release/app-release.aab
+          retention-days: 30
+
+      - name: Upload to Google Play
+        env:
+          PLAY_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          TRACK: ${{ inputs.track }}
+          STATUS: ${{ inputs.status }}
+          LISTING: ${{ inputs.upload_listing }}
+        run: |
+          if [ -z "$PLAY_JSON" ]; then
+            echo "::notice::No PLAY_SERVICE_ACCOUNT_JSON secret: download the silpa-release-aab artifact and upload it in Play Console."
+            exit 0
+          fi
+          gem install fastlane --no-document -q
+          SKIP=""
+          if [ "$LISTING" != "true" ]; then SKIP="--skip_upload_metadata true --skip_upload_images true --skip_upload_screenshots true"; fi
+          fastlane supply \
+            --package_name com.silpa.app \
+            --json_key_data "$PLAY_JSON" \
+            --aab app/build/outputs/bundle/release/app-release.aab \
+            --track "$TRACK" \
+            --release_status "$STATUS" \
+            --metadata_path fastlane/metadata/android \
+            $SKIP
+
+      - name: Remove signing files
+        if: always()
+        run: rm -f silpa-upload.jks keystore.properties

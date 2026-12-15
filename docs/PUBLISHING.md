@@ -5,6 +5,19 @@ Everything that can be prepared in the code is done: release build with R8, App 
 store listing text and graphics in `fastlane/metadata/android/en-US/`, and a privacy policy.
 The steps below need **your** accounts. Follow them in order.
 
+## 0. Easiest path: GitHub Actions (no build on your computer)
+The workflow **Actions → Release to Google Play** builds the signed `.aab` and, with a service
+account, uploads it and the store listing in `fastlane/metadata/` to the track you pick.
+1. Add repository secrets (Settings → Secrets and variables → Actions): `UPLOAD_KEYSTORE_BASE64`,
+   `UPLOAD_KEYSTORE_PASSWORD` (keystore alias must be `upload`), and optionally `ADMOB_APP_ID`,
+   `ADMOB_BANNER_ID`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`.
+2. Run the workflow. Without `PLAY_SERVICE_ACCOUNT_JSON` it stops after building; download the
+   `silpa-release-aab` artifact and upload it in Play Console (the **first** upload of a new app must be manual anyway).
+3. For automatic uploads: Google Cloud → create a service account → JSON key; Play Console →
+   **Users and permissions → Invite new users** → the service account email → grant release permissions
+   for Silpa. Save the JSON as secret `PLAY_SERVICE_ACCOUNT_JSON`. Then later releases need only a workflow run
+   (keep status `draft` until the app has been published once).
+
 ## 1. Create your upload key (once, on your computer)
 ```
 keytool -genkeypair -v -keystore silpa-upload.jks -keyalg RSA -keysize 4096 -validity 10000 -alias upload
